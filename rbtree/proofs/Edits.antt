@@ -1,0 +1,545 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the walks and the changes in `edit.rt` do.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Edits ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, None, Some, false, inl, inr, length, refl, true, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from native.List use get_elem?, get_elem?-eq-none, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link
+from Rattle.rbtree.specs.Links use
+    Pointed, Grows, IsTree, Leaves, Kept, Filled, Linked, Once, arm, depth, far_of, fix, items, join, link_of, links,
+    near_of, root_of, splice
+from Rattle.rbtree.specs.Trees use Calm, cut, end_place, far, near, node, place, without_end
+from Rattle.std.specs use against
+use Rattle.rbtree.crate.needs as needs
+from Rattle.rbtree.crate.proofs.Places use depth_is, down, item_there
+from Rattle.rbtree.crate.proofs.Reading use length_map
+from Rattle.rbtree.crate.proofs.Walking use
+    arrive, back_from, cut_here, empty_part, end_below, end_found_below, end_found_here, end_here, link_there,
+    seen_item, unhook_left_leaf, unhook_right_leaf, unhook_two, back_grown, descend, grow_leaf, not_nil, seen_leaf,
+    seen_node, to_below, to_here, turn
+from Rattle.rbtree.crate.proofs.Leaning use leaves_at
+from Rattle.rbtree.crate.proofs.Mending use no_nil
+
+-- ---- Searching
+
+pub edit-find-loop-nodes-init {𝓁} : needs.edit-find-loop-nodes-init-goal {𝓁}
+edit-find-loop-nodes-init _ known =
+    let nodes = known.args.nodes.now in
+    let (t, linked, is, high) = known.requires in
+    let deep = ap (depth nodes) is ∙ depth_is nodes t high linked in
+    (known.requires, omega only (deep, high), λ t linked filled is. (t, linked, filled, is, refl, omega))
+
+pub edit-find-returns-in-Equal-clause-finds {𝓁} : needs.edit-find-returns-in-Equal-clause-finds-goal {𝓁}
+edit-find-returns-in-Equal-clause-finds g known t linked filled is =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let (s, on_s, in_s, starts, place_is, low) = known.loop-nodes.invariant.2 t linked filled is in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let way : query known.in-Some.field-0.now.key ≡ Equal =
+      ap (g.Q-Ord.cmp known.args.key) (sym known.borrow.ensures.value) ∙ sym known.cmp_at.ensures.value ∙ known.in-Equal.is in
+    let (here, high) = arrive query nodes at s on_s in_s starts there way in
+    (sym (place_is ∙ here), let one = known.steps.is in omega only (one, low, high))
+
+pub edit-find-loop-nodes-preserved {𝓁} : needs.edit-find-loop-nodes-preserved-goal {𝓁}
+edit-find-loop-nodes-preserved g known =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let it = known.in-Some.field-0.now in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let chosen : (side : Bool) × (known.cmp_at.result ≡ turn side) × (known.match-cmp_at.at ≡ near_of side it.link) =
+      elim known.match-cmp_at.branch [
+        | inl way ↦ (false, way.in-Less.is, way.at-is)
+        | inr way ↦ (true, way.in-Greater.is, way.at-is)
+      ] in
+    let (side, compared, goes) = chosen in
+    let way : query it.key ≡ turn side =
+      ap (g.Q-Ord.cmp known.args.key) (sym known.borrow.ensures.value) ∙ sym known.cmp_at.ensures.value ∙ compared in
+    let (is_tree, few, all) = known.loop-nodes.invariant in
+    let (below, less) = down nodes at is_tree there side in
+    let less_here = subst (λ e. depth nodes e < depth nodes at) (sym goes) less in
+    let one = known.steps.is in
+    (subst (IsTree nodes) (sym goes) below, omega only (one, few, less_here),
+      λ t linked filled is.
+        let (s, on_s, in_s, starts, place_is, low) = all t linked filled is in
+        let (u, on_u, in_u, near_is, place_u, high) = descend query nodes at side s on_s in_s starts there way in
+        (u, on_u, in_u, goes ∙ near_is, place_is ∙ place_u, omega only (one, low, high)))
+
+pub edit-find-returns-clause-finds {𝓁} : needs.edit-find-returns-clause-finds-goal {𝓁}
+edit-find-returns-clause-finds g known t linked filled is =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let (s, on_s, in_s, starts, place_is, low) = known.loop-nodes.invariant.2 t linked filled is in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get.ensures.value, known.in-None.is)) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    (sym (place_is ∙ ap (place NIL query) (seen_leaf nodes at s on_s starts none)), omega only low)
+
+-- ---- Inserting
+
+pub edit-grow-returns-else-get-clause-finds {𝓁} : needs.edit-grow-returns-else-get-clause-finds-goal {𝓁}
+edit-grow-returns-else-get-clause-finds g known t x linked filled is _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get-node.ensures.value, known.in-None.is)) in
+    ap (place NIL (g.K-Ord.cmp x.0)) (sym (seen_leaf nodes at t linked is none))
+
+pub edit-grow-returns-else-get-clause-grows {𝓁} : needs.edit-grow-returns-else-get-clause-grows-goal {𝓁}
+edit-grow-returns-else-get-clause-grows g known t x linked filled once is _ alone _ _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let new = known.args.new in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get-node.ensures.value, known.in-None.is)) in
+    let empty = seen_leaf nodes at t linked is none in
+    let query = g.K-Ord.cmp x.0 in
+    subst (λ e. Grows query new x t (links nodes) (links e) new) (sym known.end-nodes)
+      (subst (λ e. Grows query new x e (links nodes) (links nodes) new) (sym empty)
+        (grow_leaf query new x (links nodes) (no_nil (links nodes) t linked) alone))
+
+pub edit-grow-returns-in-Equal-clause-finds {𝓁} : needs.edit-grow-returns-in-Equal-clause-finds-goal {𝓁}
+edit-grow-returns-in-Equal-clause-finds g known t x linked filled is new_is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let x_is = item_there nodes known.args.new known.element-nodes.is new_is in
+    let query = g.K-Ord.cmp x.0 in
+    let way : query known.in-Some.field-0.now.key ≡ Equal =
+      ap (λ (e : g.K.Value × g.V.Value). g.K-Ord.cmp e.0 known.in-Some.field-0.now.key) x_is
+      ∙ sym known.cmp.ensures.value ∙ known.in-Equal.is in
+    sym (arrive query nodes at t linked filled is there way).0
+
+-- What a `match` on an ordering chose.
+way_of : (r : Ordering) (side : Bool) → ((r ≡ Less) × (side ≡ false)) ⊎ ((r ≡ Greater) × (side ≡ true)) → r ≡ turn side
+way_of r side = elim [ inl it ↦ it.0 ∙ ap turn (sym it.1) | inr it ↦ it.0 ∙ ap turn (sym it.1) ]
+
+pub edit-grow-grow-below-requires-clause-tree {𝓁} : needs.edit-grow-grow-below-requires-clause-tree-goal {𝓁}
+edit-grow-grow-below-requires-clause-tree _ known =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    subst (IsTree nodes) (sym known.near.ensures.value) (down nodes at known.requires.tree there known.match-cmp.side).0
+
+pub edit-grow-grow-below-smaller {𝓁} : needs.edit-grow-grow-below-smaller-goal {𝓁}
+edit-grow-grow-below-smaller _ known _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    subst (λ e. depth nodes e < depth nodes at) (sym known.near.ensures.value)
+      (down nodes at known.requires.tree there known.match-cmp.side).1
+
+pub edit-grow-returns-then-same-ne18446744073709551615-clause-finds {𝓁} :
+    needs.edit-grow-returns-then-same-ne18446744073709551615-clause-finds-goal {𝓁}
+edit-grow-returns-then-same-ne18446744073709551615-clause-finds g known t x linked filled is new_is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let it = known.in-Some.field-0.now in
+    let side = known.match-cmp.side in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let x_is = item_there nodes known.args.new known.element-nodes.is new_is in
+    let query = g.K-Ord.cmp x.0 in
+    let chosen = way_of known.cmp.result side (elim known.match-cmp.branch [
+          | inl way ↦ inl (way.in-Less.is, way.side-is)
+          | inr way ↦ inr (way.in-Greater.is, way.side-is)
+        ]) in
+    let way : query it.key ≡ turn side =
+      ap (λ (e : g.K.Value × g.V.Value). g.K-Ord.cmp e.0 it.key) x_is ∙ sym known.cmp.ensures.value ∙ chosen in
+    let (u, on_u, in_u, near_is, place_u, _) = descend query nodes at side t linked filled is there way in
+    known.grow-below.ensures.finds u x on_u in_u (known.near.ensures.value ∙ near_is) new_is ∙ sym place_u
+
+pub edit-grow-returns-clause-finds {𝓁} : needs.edit-grow-returns-clause-finds-goal {𝓁}
+edit-grow-returns-clause-finds g known t x linked filled is new_is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let it = known.in-Some.field-0.now in
+    let side = known.match-cmp.side in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let x_is = item_there nodes known.args.new known.element-nodes.is new_is in
+    let query = g.K-Ord.cmp x.0 in
+    let chosen = way_of known.cmp.result side (elim known.match-cmp.branch [
+          | inl way ↦ inl (way.in-Less.is, way.side-is)
+          | inr way ↦ inr (way.in-Greater.is, way.side-is)
+        ]) in
+    let way : query it.key ≡ turn side =
+      ap (λ (e : g.K.Value × g.V.Value). g.K-Ord.cmp e.0 it.key) x_is ∙ sym known.cmp.ensures.value ∙ chosen in
+    let (u, on_u, in_u, near_is, place_u, _) = descend query nodes at side t linked filled is there way in
+    sym known.if-same-ne18446744073709551615.is
+    ∙ known.grow-below.ensures.finds u x on_u in_u (known.near.ensures.value ∙ near_is) new_is ∙ sym place_u
+
+pub edit-grow-returns-clause-grows {𝓁} : needs.edit-grow-returns-clause-grows-goal {𝓁}
+edit-grow-returns-clause-grows g known t x linked filled once is new_is alone unused _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let new = known.args.new in
+    let it = known.in-Some.field-0.now in
+    let side = known.match-cmp.side in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let x_is = item_there nodes new known.element-nodes.is new_is in
+    let query = g.K-Ord.cmp x.0 in
+    let chosen = way_of known.cmp.result side (elim known.match-cmp.branch [
+          | inl way ↦ inl (way.in-Less.is, way.side-is)
+          | inr way ↦ inr (way.in-Greater.is, way.side-is)
+        ]) in
+    let way : query it.key ≡ turn side =
+      ap (λ (e : g.K.Value × g.V.Value). g.K-Ord.cmp e.0 it.key) x_is ∙ sym known.cmp.ensures.value ∙ chosen in
+    let root = known.grow-below.result.root in
+    let got = back_grown query nodes at t linked is there side once new x (links known.borrow-grow.new) root filled unused way
+          λ n on_n in_n once_n no_n near_is.
+            known.grow-below.ensures.grows n x on_n in_n once_n (known.near.ensures.value ∙ near_is) new_is alone no_n
+              known.if-same-ne18446744073709551615.is in
+    let written : links known.borrow-put.new ≡ set (links known.borrow-grow.new) at (arm side it.link.red root (far_of side it.link)) =
+      known.put.ensures.links
+      ∙ ap (set (links known.borrow-grow.new) at)
+        (known.arm.ensures.value ∙ ap (arm side it.link.red root) known.far.ensures.value) in
+    let same_got : (links known.args.nodes.new, known.fix.result)
+          ≡ fix side (set (links known.borrow-grow.new) at (arm side it.link.red root (far_of side it.link))) at =
+      ap (λ e. (links e, known.fix.result)) known.end-nodes ∙ known.fix.ensures.value ∙ ap (λ e. fix side e at) written in
+    subst (λ (e : List nodes-Link × ℕ). Grows query new x t (links nodes) e.0 e.1) (sym same_got) got
+
+-- ---- Taking out the first or the last
+
+pub edit-cut_end-returns-else-get-clause-leaves {𝓁} : needs.edit-cut_end-returns-else-get-clause-leaves-goal {𝓁}
+edit-cut_end-returns-else-get-clause-leaves _ known t linked _ _ is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get-node.ensures.value, known.in-None.is)) in
+    let side = known.args.side in
+    let empty = seen_leaf nodes at t linked is none in
+    subst (λ e. Leaves t (links nodes) (links e, at, false) (without_end side t)) (sym known.end-nodes)
+      (subst (λ e. Leaves t (links nodes) (links nodes, at, false) (without_end side e)) (sym empty)
+        (empty_part nodes t linked empty at is))
+
+pub edit-cut_end-returns-else-get-clause-finds {𝓁} : needs.edit-cut_end-returns-else-get-clause-finds-goal {𝓁}
+edit-cut_end-returns-else-get-clause-finds _ known t linked is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get-node.ensures.value, known.in-None.is)) in
+    ap (end_place NIL known.args.side) (sym (seen_leaf nodes at t linked is none))
+
+pub edit-cut_end-returns-then-near-eq18446744073709551615-clause-leaves {𝓁} :
+    needs.edit-cut_end-returns-then-near-eq18446744073709551615-clause-leaves-goal {𝓁}
+edit-cut_end-returns-then-near-eq18446744073709551615-clause-leaves _ known t linked once _ is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let it = known.in-Some.field-0.now in
+    let side = known.args.side in
+    let same_got : (links known.args.nodes.new, known.splice.result.root, known.splice.result.short)
+          ≡ splice (links nodes) it.link.red (far_of side it.link) =
+      ap (λ e. (links e, known.splice.result.root, known.splice.result.short)) known.end-nodes
+      ∙ known.splice.ensures.value ∙ ap (splice (links nodes) it.link.red) known.far.ensures.value in
+    leaves_at same_got
+      (end_here nodes at t linked is there side (sym known.near.ensures.value ∙ known.if-near-eq18446744073709551615.is) once)
+
+pub edit-cut_end-returns-then-near-eq18446744073709551615-clause-finds {𝓁} :
+    needs.edit-cut_end-returns-then-near-eq18446744073709551615-clause-finds-goal {𝓁}
+edit-cut_end-returns-then-near-eq18446744073709551615-clause-finds _ known t linked is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    end_found_here nodes at t linked is there known.args.side
+      (sym known.near.ensures.value ∙ known.if-near-eq18446744073709551615.is)
+
+pub edit-cut_end-cut_end-below-requires {𝓁} : needs.edit-cut_end-cut_end-below-requires-goal {𝓁}
+edit-cut_end-cut_end-below-requires _ known =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    subst (IsTree nodes) (sym known.near-2.ensures.value) (down nodes at known.requires there known.args.side).0
+
+pub edit-cut_end-cut_end-below-smaller {𝓁} : needs.edit-cut_end-cut_end-below-smaller-goal {𝓁}
+edit-cut_end-cut_end-below-smaller _ known _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    subst (λ e. depth nodes e < depth nodes at) (sym known.near-2.ensures.value)
+      (down nodes at known.requires there known.args.side).1
+
+pub edit-cut_end-returns-clause-leaves {𝓁} : needs.edit-cut_end-returns-clause-leaves-goal {𝓁}
+edit-cut_end-returns-clause-leaves _ known t linked once calm is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let it = known.in-Some.field-0.now in
+    let side = known.args.side in
+    let part = known.cut_end-below.result.part in
+    let mid = links known.borrow-cut_end.new in
+    let same_got : (links known.args.nodes.new, known.join.result.root, known.join.result.short)
+          ≡ join side mid at it.link.red part.root part.short (far_of side it.link) =
+      ap (λ e. (links e, known.join.result.root, known.join.result.short)) known.end-nodes
+      ∙ known.join.ensures.value ∙ ap (join side mid at it.link.red part.root part.short) known.far-2.ensures.value in
+    leaves_at same_got
+      (end_below nodes at t linked is there side (λ e. known.if-near-eq18446744073709551615.is (known.near.ensures.value ∙ e))
+        once calm mid part.root part.short
+        λ n on_n once_n calm_n near_is.
+          known.cut_end-below.ensures.leaves n on_n once_n calm_n (known.near-2.ensures.value ∙ near_is))
+
+pub edit-cut_end-returns-clause-finds {𝓁} : needs.edit-cut_end-returns-clause-finds-goal {𝓁}
+edit-cut_end-returns-clause-finds _ known t linked is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    end_found_below nodes at t linked is there known.args.side
+      (λ e. known.if-near-eq18446744073709551615.is (known.near.ensures.value ∙ e)) known.cut_end-below.result.found
+      λ n on_n near_is. known.cut_end-below.ensures.finds n on_n (known.near-2.ensures.value ∙ near_is)
+
+-- ---- Taking out a root
+
+pub edit-unhook-returns-else-get-clause-leaves {𝓁} : needs.edit-unhook-returns-else-get-clause-leaves-goal {𝓁}
+edit-unhook-returns-else-get-clause-leaves _ known red x l r linked _ _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get-node.ensures.value, known.in-None.is)) in
+    absurd (grind only (seen_leaf nodes at (node at red x l r) linked refl none))
+
+pub edit-unhook-returns-then-left-eq18446744073709551615-clause-leaves {𝓁} :
+    needs.edit-unhook-returns-then-left-eq18446744073709551615-clause-leaves-goal {𝓁}
+edit-unhook-returns-then-left-eq18446744073709551615-clause-leaves _ known red x l r linked once _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let link = link_there nodes at there linked.0 in
+    let same_got : (links known.args.nodes.new, known.splice.result.root, known.splice.result.short)
+          ≡ splice (links nodes) red (root_of r) =
+      ap (λ e. (links e, known.splice.result.root, known.splice.result.short)) known.end-nodes
+      ∙ known.splice.ensures.value ∙ ap (λ (e : nodes-Link). splice (links nodes) e.red e.right) link in
+    leaves_at same_got
+      (unhook_left_leaf (links nodes) at red x l r linked once
+        (sym (ap (λ (e : nodes-Link). e.left) link) ∙ known.if-left-eq18446744073709551615.is))
+
+pub edit-unhook-returns-then-right-eq18446744073709551615-clause-leaves {𝓁} :
+    needs.edit-unhook-returns-then-right-eq18446744073709551615-clause-leaves-goal {𝓁}
+edit-unhook-returns-then-right-eq18446744073709551615-clause-leaves _ known red x l r linked once _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let link = link_there nodes at there linked.0 in
+    let got = known.splice-then-right-eq18446744073709551615.result in
+    let same_got : (links known.args.nodes.new, got.root, got.short) ≡ splice (links nodes) red (root_of l) =
+      ap (λ e. (links e, got.root, got.short)) known.end-nodes
+      ∙ known.splice-then-right-eq18446744073709551615.ensures.value
+      ∙ ap (λ (e : nodes-Link). splice (links nodes) e.red e.left) link in
+    leaves_at same_got
+      (unhook_right_leaf (links nodes) at red x l r linked once
+        (λ e. known.if-left-eq18446744073709551615.is (ap (λ (e : nodes-Link). e.left) link ∙ e))
+        (sym (ap (λ (e : nodes-Link). e.right) link) ∙ known.if-right-eq18446744073709551615.is))
+
+pub edit-unhook-cut_end-next-requires {𝓁} : needs.edit-unhook-cut_end-next-requires-goal {𝓁}
+edit-unhook-cut_end-next-requires _ known =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    (down nodes at known.requires there true).0
+
+pub edit-unhook-returns-clause-leaves {𝓁} : needs.edit-unhook-returns-clause-leaves-goal {𝓁}
+edit-unhook-returns-clause-leaves _ known red x l r linked once calm =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let link = link_there nodes at there linked.0 in
+    let right = ap (λ (e : nodes-Link). e.right) link in
+    let next = known.cut_end-next.result in
+    let mid = links known.borrow-cut_end.new in
+    let once_r : Once r = λ p. let a = once p in omega only a in
+    let after = known.cut_end-next.ensures.leaves r linked.2 once_r calm.2 right in
+    let found = known.cut_end-next.ensures.finds r linked.2 right in
+    let same_length : length mid ≡ length (links nodes) =
+      length_map link_of known.borrow-cut_end.new ∙ known.borrow-cut_end.length ∙ sym (length_map link_of nodes) in
+    let same_got : (links known.args.nodes.new, known.join.result.root, known.join.result.short)
+          ≡ join true mid (end_place NIL false r) red next.part.root next.part.short (root_of l) =
+      ap (λ e. (links e, known.join.result.root, known.join.result.short)) known.end-nodes
+      ∙ known.join.ensures.value
+      ∙ ap (λ e. join true mid e known.in-Some.field-0.now.link.red next.part.root next.part.short known.in-Some.field-0.now.link.left) found
+      ∙ ap (λ (e : nodes-Link). join true mid (end_place NIL false r) e.red next.part.root next.part.short e.left) link in
+    leaves_at same_got
+      (unhook_two (links nodes) at red x l r linked once
+        (λ e. known.if-left-eq18446744073709551615.is (ap (λ (e : nodes-Link). e.left) link ∙ e))
+        (λ e. known.if-right-eq18446744073709551615.is (right ∙ e)) calm.1 mid next.part.root next.part.short after same_length)
+
+-- ---- Removing
+
+pub edit-cut-returns-in-None-clause-leaves {𝓁} : needs.edit-cut-returns-in-None-clause-leaves-goal {𝓁}
+edit-cut-returns-in-None-clause-leaves g known t linked _ _ _ is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get.ensures.value, known.in-None.is)) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let empty = seen_leaf nodes at t linked is none in
+    subst (λ e. Leaves t (links nodes) (links e, at, false) (cut NIL query t)) (sym known.end-nodes)
+      (subst (λ e. Leaves t (links nodes) (links nodes, at, false) (cut NIL query e)) (sym empty)
+        (empty_part nodes t linked empty at is))
+
+pub edit-cut-returns-in-None-clause-finds {𝓁} : needs.edit-cut-returns-in-None-clause-finds-goal {𝓁}
+edit-cut-returns-in-None-clause-finds g known t linked _ is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get.ensures.value, known.in-None.is)) in
+    ap (place NIL (against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key)) (sym (seen_leaf nodes at t linked is none))
+
+pub edit-cut-returns-in-Equal-clause-leaves {𝓁} : needs.edit-cut-returns-in-Equal-clause-leaves-goal {𝓁}
+edit-cut-returns-in-Equal-clause-leaves g known t linked filled once calm is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let it = known.in-Some.field-0.now in
+    let way : query it.key ≡ Equal =
+      ap (g.Q-Ord.cmp known.args.key) (sym known.borrow.ensures.value) ∙ sym known.cmp_at.ensures.value ∙ known.in-Equal.is in
+    let (x, l, r, whole, _) = seen_node nodes at t linked is there in
+    let red = it.link.red in
+    let x_is = seen_item nodes at x there (subst (Filled (items nodes)) whole filled).0 in
+    let way_x : query x.0 ≡ Equal = ap (λ (e : g.K.Value × g.V.Value). query e.0) x_is ∙ way in
+    let got = known.unhook.ensures.leaves red x l r (subst (Linked (links nodes)) whole linked) (subst Once whole once)
+          (subst Calm whole calm) in
+    subst (λ e. Leaves t (links nodes) (links e, known.unhook.result.root, known.unhook.result.short) (cut NIL query t))
+      (sym known.end-nodes)
+      (subst
+        (λ e. Leaves e (links nodes) (links known.borrow-unhook.new, known.unhook.result.root, known.unhook.result.short)
+          (cut NIL query e)) (sym whole)
+        (subst
+          (Leaves (node at red x l r) (links nodes)
+            (links known.borrow-unhook.new, known.unhook.result.root, known.unhook.result.short))
+          (sym (cut_here query at red x l r way_x NIL)) got))
+
+pub edit-cut-returns-in-Equal-clause-finds {𝓁} : needs.edit-cut-returns-in-Equal-clause-finds-goal {𝓁}
+edit-cut-returns-in-Equal-clause-finds g known t linked filled is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let way : query known.in-Some.field-0.now.key ≡ Equal =
+      ap (g.Q-Ord.cmp known.args.key) (sym known.borrow.ensures.value) ∙ sym known.cmp_at.ensures.value ∙ known.in-Equal.is in
+    sym (arrive query nodes at t linked filled is there way).0
+
+pub edit-cut-cut-below-requires {𝓁} : needs.edit-cut-cut-below-requires-goal {𝓁}
+edit-cut-cut-below-requires _ known =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    subst (IsTree nodes) (sym known.near.ensures.value) (down nodes at known.requires there known.match-cmp_at.value-field-0).0
+
+pub edit-cut-cut-below-smaller {𝓁} : needs.edit-cut-cut-below-smaller-goal {𝓁}
+edit-cut-cut-below-smaller _ known _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    subst (λ e. depth nodes e < depth nodes at) (sym known.near.ensures.value)
+      (down nodes at known.requires there known.match-cmp_at.value-field-0).1
+
+pub edit-cut-returns-clause-leaves {𝓁} : needs.edit-cut-returns-clause-leaves-goal {𝓁}
+edit-cut-returns-clause-leaves g known t linked filled once calm is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let it = known.in-Some.field-0.now in
+    let side = known.match-cmp_at.value-field-0 in
+    let chosen = way_of known.cmp_at.result side (elim known.match-cmp_at.branch [
+          | inl way ↦ inl (way.in-Less.is, way.value-field-0-is)
+          | inr way ↦ inr (way.in-Greater.is, way.value-field-0-is)
+        ]) in
+    let way : query it.key ≡ turn side =
+      ap (g.Q-Ord.cmp known.args.key) (sym known.borrow.ensures.value) ∙ sym known.cmp_at.ensures.value ∙ chosen in
+    let part = known.cut-below.result.part in
+    let mid = links known.borrow-cut.new in
+    let same_got : (links known.args.nodes.new, known.join.result.root, known.join.result.short)
+          ≡ join side mid at it.link.red part.root part.short (far_of side it.link) =
+      ap (λ e. (links e, known.join.result.root, known.join.result.short)) known.end-nodes
+      ∙ known.join.ensures.value ∙ ap (join side mid at it.link.red part.root part.short) known.far.ensures.value in
+    leaves_at same_got
+      (back_from query nodes at t linked is there side once NIL mid part.root part.short filled calm way
+        λ n on_n in_n once_n calm_n near_is.
+          known.cut-below.ensures.leaves n on_n in_n once_n calm_n (known.near.ensures.value ∙ near_is))
+
+pub edit-cut-returns-clause-finds {𝓁} : needs.edit-cut-returns-clause-finds-goal {𝓁}
+edit-cut-returns-clause-finds g known t linked filled is =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let it = known.in-Some.field-0.now in
+    let side = known.match-cmp_at.value-field-0 in
+    let chosen = way_of known.cmp_at.result side (elim known.match-cmp_at.branch [
+          | inl way ↦ inl (way.in-Less.is, way.value-field-0-is)
+          | inr way ↦ inr (way.in-Greater.is, way.value-field-0-is)
+        ]) in
+    let way : query it.key ≡ turn side =
+      ap (g.Q-Ord.cmp known.args.key) (sym known.borrow.ensures.value) ∙ sym known.cmp_at.ensures.value ∙ chosen in
+    let (u, on_u, in_u, near_is, place_u, _) = descend query nodes at side t linked filled is there way in
+    known.cut-below.ensures.finds u on_u in_u (known.near.ensures.value ∙ near_is) ∙ sym place_u
+
+-- ---- Repointing
+
+pub edit-repoint-returns-else-get-clause-points {𝓁} : needs.edit-repoint-returns-else-get-clause-points-goal {𝓁}
+edit-repoint-returns-else-get-clause-points g known t x linked filled once is last_is place_is _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get-node.ensures.value, known.in-None.is)) in
+    let empty = seen_leaf nodes at t linked is none in
+    absurd (not_nil nodes (no_nil (links nodes) t linked) known.args.last last_is
+      (sym place_is ∙ ap (place NIL (g.K-Ord.cmp x.0)) empty))
+
+pub edit-repoint-repoint-requires-clause-tree {𝓁} : needs.edit-repoint-repoint-requires-clause-tree-goal {𝓁}
+edit-repoint-repoint-requires-clause-tree _ known =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    subst (IsTree nodes) (sym known.near-next.ensures.value) (down nodes at known.requires.tree there known.matches!match-cmp.side).0
+
+pub edit-repoint-repoint-smaller {𝓁} : needs.edit-repoint-repoint-smaller-goal {𝓁}
+edit-repoint-repoint-smaller _ known _ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    subst (λ e. depth nodes e < depth nodes at) (sym known.near-next.ensures.value)
+      (down nodes at known.requires.tree there known.matches!match-cmp.side).1
+
+pub edit-repoint-returns-clause-points {𝓁} : needs.edit-repoint-returns-clause-points-goal {𝓁}
+edit-repoint-returns-clause-points g known t x linked filled once is last_is place_is apart_ =
+    let nodes = known.args.nodes.old in
+    let at = known.args.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get-node.ensures.value, known.in-Some.is) in
+    let last = known.args.last in
+    let gap = known.args.gap in
+    let it = known.in-Some.field-0.now in
+    let side = known.matches!match-cmp.side in
+    let x_is = item_there nodes last known.element-nodes.is last_is in
+    let query = g.K-Ord.cmp x.0 in
+    let real = not_nil nodes (no_nil (links nodes) t linked) last last_is in
+    let compared : query it.key ≡ known.matches!cmp.result =
+      ap (λ (e : g.K.Value × g.V.Value). g.K-Ord.cmp e.0 it.key) x_is ∙ sym known.matches!cmp.ensures.value in
+    let chosen : known.matches!cmp.result ≡ turn side = elim known.matches!match-cmp.branch [
+          | inl way ↦ way.matches!in-Greater.is ∙ ap turn (sym way.side-is)
+          | inr way ↦ elim way.matches!in_default.is [
+            | inl less ↦ less.is ∙ ap turn (sym way.side-is)
+            | inr equal ↦
+              let here = (arrive query nodes at t linked filled is there (compared ∙ equal.is)).0 in
+              absurd (apart_ (sym here ∙ place_is))
+          ]
+        ] in
+    let way = compared ∙ chosen in
+    subst (λ e. Pointed last gap (links e) t × Kept t (links nodes) (links e)) (sym known.end-nodes)
+      (elim known.if-next-last.branch [
+        | inl it_is ↦
+          let next = sym known.near-next.ensures.value ∙ it_is.if-next-last.is in
+          let got = to_here query nodes at t linked is there side once last gap filled way place_is real next in
+          let written : links known.if-next-last.nodes ≡ set (links nodes) at (arm side it.link.red gap (far_of side it.link)) =
+            ap links it_is.nodes-is
+            ∙ it_is.put.ensures.links
+            ∙ ap (set (links nodes) at)
+              (it_is.arm.ensures.value ∙ ap (arm side it.link.red gap) it_is.far.ensures.value) in
+          subst (λ e. Pointed last gap e t × Kept t (links nodes) e) (sym written) got
+        | inr it_is ↦
+          let next : near_of side it.link ≢ last = λ e. it_is.if-next-last.is (known.near-next.ensures.value ∙ e) in
+          let got = to_below query nodes at t linked is there side once last gap filled way place_is real
+                (links it_is.borrow-repoint.new) next
+                λ n on_n in_n once_n near_is place_n.
+                  it_is.repoint.ensures.points n x on_n in_n once_n (known.near-next.ensures.value ∙ near_is) last_is place_n
+                    (λ e. it_is.if-next-last.is e) in
+          subst (λ e. Pointed last gap (links e) t × Kept t (links nodes) (links e)) (sym it_is.nodes-is) got
+      ])

@@ -1,0 +1,39 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Traits.Cmp use equals_itself, nat_total
+from Rattle.core.specs.Lemmas.Traits.Hash use same_nat
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from Rattle.example.crate.needs use note-returns-clause-better-goal, note-returns-clause-others-goal
+from Rattle.rbtree.specs use found, value_of
+from Rattle.rbtree.specs.Lemmas use apart_of, found_inserted, other_inserted
+from std.Logic use inl, inr
+from std.Path use ap, sym, ◌∙◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- The new score is there, and an old one that `get` saw is lower.
+pub note-returns-clause-better {𝓁} : note-returns-clause-better-goal {𝓁}
+note-returns-clause-better known =
+    let player = known.args.player in
+    let there = found_inserted (nat_cmp player) (player, known.args.score) known.args.best.old (equals_itself nat_total player) in
+    (known.args.score, ap (λ list. value_of (found (nat_cmp player) list)) known.insert.ensures.inserts ∙ there, omega,
+      λ old before.
+        elim known.after-match-get.branch [
+          | inl way ↦
+            let seen_is = known.get.ensures.value in
+            grind only (seen_is, way.in-Some.is, way.if-points-score.is, before)
+          | inr way ↦ absurd (grind only (known.get.ensures.value, way.in-None.is, before))
+        ])
+
+-- `insert` changes nothing for another key.
+pub note-returns-clause-others {𝓁} : note-returns-clause-others-goal {𝓁}
+note-returns-clause-others known other differs =
+    let player = known.args.player in
+    ap (found (nat_cmp other)) known.insert.ensures.inserts
+    ∙ other_inserted (nat_cmp player) (nat_cmp other)
+        (apart_of nat_cmp nat_total player other (λ equal. differs (sym (same_nat player other (ap is_eq equal)))))
+        (player, known.args.score) known.args.best.old (equals_itself nat_total player)

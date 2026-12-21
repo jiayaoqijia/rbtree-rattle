@@ -1,0 +1,386 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Starting a walk at one end of a range of keys.
+
+from RattleGenerated.Prelude use
+    [], Bool, List, None, Option, Some, cond, false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌,
+    ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering
+from native.List use get_elem?
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use nodes-Link, nodes-Node
+from Rattle.rbtree.specs.Links use Filled, item_of, items
+from Rattle.rbtree.specs.Trees use flat, Tree, far, leaf, near, node
+from Rattle.core.specs.Sequences.Slice.Bound use Bound, Excluded, Included, Unbounded
+from Rattle.core.specs.Lemmas.Traits.Cmp use same_on_the_right
+from Rattle.rbtree.specs.Walks use Stands, is_at_most, is_less, kept, lay, pairs_at, places_at, reached, reaches
+from Rattle.rbtree.specs use Ascending, Each
+from Rattle.rbtree.crate.proofs.Lists use ascending_parts, each_map, each_parts
+from Rattle.rbtree.crate.proofs.Passing use none_lay, places_are, spots, spots_node, within_all
+from Rattle.rbtree.crate.proofs.Flat use flat_node
+from Rattle.rbtree.crate.proofs.Places use item_there
+from Rattle.rbtree.crate.proofs.Reading use length_map
+
+mod _ {A : Type 0} where
+  mod _ (test : A → Bool) where
+    kept_append : (a b : List A) → kept test (a ++ b) ≡ kept test a ++ kept test b
+    kept_append [] _ = refl
+    kept_append (x ∷ a) b = by_test (test x) (kept_append a b)
+      where
+        by_test : (t : Bool) → kept test (a ++ b) ≡ kept test a ++ kept test b
+            → cond t (x ∷ kept test (a ++ b)) (kept test (a ++ b)) ≡ cond t (x ∷ kept test a) (kept test a) ++ kept test b
+        by_test true is = ap (λ e. x ∷ e) is
+        by_test false is = is
+
+    pub kept_lay : (side : Bool) (a b : List A) → kept test (lay side a b) ≡ lay side (kept test a) (kept test b)
+    kept_lay false a b = kept_append a b
+    kept_lay true a b = kept_append b a
+
+    pub kept_all : (a : List A) → Each (λ x. test x ≡ true) a → kept test a ≡ a
+    kept_all [] _ = refl
+    kept_all (x ∷ a) it = ap (λ e. cond e (x ∷ kept test a) (kept test a)) it.0 ∙ ap (λ e. x ∷ e) (kept_all a it.1)
+
+    pub kept_none : (a : List A) → Each (λ x. test x ≡ false) a → kept test a ≡ []
+    kept_none [] _ = refl
+    kept_none (x ∷ a) it = ap (λ e. cond e (x ∷ kept test a) (kept test a)) it.0 ∙ kept_none a it.1
+
+mod _ {K V : Type 0} (nodes : List (nodes-Node K V)) where
+  pub at_append : (a b : List ℕ) → pairs_at nodes (a ++ b) ≡ pairs_at nodes a ++ pairs_at nodes b
+  at_append [] _ = refl
+  at_append (p ∷ a) b = by_get (get_elem? nodes p) (at_append a b)
+    where
+      by_get : (got : Option (nodes-Node K V)) → pairs_at nodes (a ++ b) ≡ pairs_at nodes a ++ pairs_at nodes b
+          → elim got as (λ _. List (K × V)) [ None ↦ pairs_at nodes (a ++ b) | Some it ↦ item_of it ∷ pairs_at nodes (a ++ b) ]
+            ≡ elim got as (λ _. List (K × V)) [ None ↦ pairs_at nodes a | Some it ↦ item_of it ∷ pairs_at nodes a ] ++ pairs_at nodes b
+      by_get None is = is
+      by_get (Some it) is = ap (λ e. item_of it ∷ e) is
+
+  pub at_here : (p : ℕ) (rest : List ℕ) {it : nodes-Node K V} → get_elem? nodes p ≡ Some it
+      → pairs_at nodes (p ∷ rest) ≡ item_of it ∷ pairs_at nodes rest
+  at_here p rest is =
+      ap (λ e. elim e as (λ _. List (K × V)) [ None ↦ pairs_at nodes rest | Some it ↦ item_of it ∷ pairs_at nodes rest ]) is
+
+  -- What holds of the pairs holds at the places.
+  each_at : {P : K × V → Type 0} (places : List ℕ) → Each P (pairs_at nodes places) → Each (λ p. p < length nodes) places
+      → Each (λ p. (it : nodes-Node K V) × (get_elem? nodes p ≡ Some it) × P (item_of it)) places
+  each_at [] _ _ = tt
+  each_at {P} (p ∷ rest) all within =
+      let there = has_some nodes p within.0 in
+      let both = subst (Each P) (at_here p rest there.1) all in
+      ((there.0, there.1, both.0), each_at {P = P} rest both.1 within.1)
+
+  mod _ (cmp : K → K → Ordering) (order : IsTotalOrder cmp) where
+    -- ---- A key that comes later is after the start as well, and one that comes earlier is before the end
+
+    by_less : (a b c : K) → cmp a b ≡ Less ⊎ cmp a b ≡ Equal → cmp b c ≡ Less → cmp a c ≡ Less
+    by_less a b c (inl less) next = order.trans a b c less next
+    by_less a b c (inr same_) next = order.congr a b c same_ ∙ next
+
+    at_most_is : (r : Ordering) → is_at_most r ≡ true → (r ≡ Less) ⊎ (r ≡ Equal)
+    at_most_is Less _ = inl refl
+    at_most_is Equal _ = inr refl
+    at_most_is Greater is = absurd (grind only is)
+
+    less_is : (r : Ordering) → is_less r ≡ true → r ≡ Less
+    less_is Less _ = refl
+    less_is Equal is = absurd (grind only is)
+    less_is Greater is = absurd (grind only is)
+
+    pub later_reaches : (end : Bound K) (a b : K) → cmp a b ≡ Less → reaches cmp false end a ≡ true → reaches cmp false end b ≡ true
+    later_reaches (Included s) a b less is = ap is_at_most (by_less s a b (at_most_is (cmp s a) is) less)
+    later_reaches (Excluded s) a b less is = ap is_less (by_less s a b (inl (less_is (cmp s a) is)) less)
+    later_reaches Unbounded _ _ _ _ = refl
+
+    pub earlier_reaches : (end : Bound K) (a b : K) → cmp a b ≡ Less → reaches cmp true end b ≡ true → reaches cmp true end a ≡ true
+    earlier_reaches (Included e) a b less is = ap is_at_most (elim (at_most_is (cmp b e) is) [
+      | inl more ↦ order.trans a b e less more
+      | inr same_ ↦ same_on_the_right order a b e same_ ∙ less
+    ])
+    earlier_reaches (Excluded e) a b less is = ap is_less (order.trans a b e less (less_is (cmp b e) is))
+    earlier_reaches Unbounded _ _ _ _ = refl
+
+    -- ---- The pairs around a node
+
+    -- The second key is further from the end that a walk starts from.
+    abbrev pub Further : (side : Bool) → K → K → Type 0
+    Further false x y = cmp x y ≡ Less
+    Further true x y = cmp y x ≡ Less
+
+    further_reaches : (side : Bool) (end : Bound K) (a b : K) → Further side a b → reaches cmp side end a ≡ true
+        → reaches cmp side end b ≡ true
+    further_reaches false end a b less is = later_reaches end a b less is
+    further_reaches true end a b less is = earlier_reaches end b a less is
+
+    -- All of these places have keys that are related to this one.
+    AreAll : (K → Type 0) → List ℕ → Type 0
+    AreAll P = Each λ p. (it : nodes-Node K V) × (get_elem? nodes p ≡ Some it) × P it.key
+
+    Sorted : List ℕ → Type 0
+    Sorted places = Ascending cmp (pairs_at nodes places)
+
+    Within : List ℕ → Type 0
+    Within = Each λ p. p < length nodes
+
+    abbrev Around : (side : Bool) (it : nodes-Node K V) (near far : List ℕ) → Type 0
+    Around side it near far =
+        Ascending cmp (pairs_at nodes near)
+        × Ascending cmp (pairs_at nodes far)
+        × Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × Further side other.key it.key) near
+        × Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × Further side it.key other.key) far
+
+    -- In order, the lower keys, this one, and the higher ones.
+    row : (a b : List ℕ) (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+        → Ascending cmp (pairs_at nodes (a ++ at ∷ b)) → Each (λ p. p < length nodes) (a ++ at ∷ b)
+        → Ascending cmp (pairs_at nodes a) × Ascending cmp (pairs_at nodes b)
+          × Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × (cmp other.key it.key ≡ Less)) a
+          × Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × (cmp it.key other.key ≡ Less)) b
+    row a b at {it} there sorted within =
+        let whole = subst (Ascending cmp) (at_append a (at ∷ b) ∙ ap (λ e. pairs_at nodes a ++ e) (at_here at b there)) sorted in
+        let (one, two) = ascending_parts cmp (pairs_at nodes a) (item_of it ∷ pairs_at nodes b) whole in
+        let (in_a, in_b) = each_parts a (at ∷ b) within in
+        (one, two.1,
+          each_at {P = λ pair. cmp pair.0 it.key ≡ Less} a (lower (pairs_at nodes a) (item_of it) (pairs_at nodes b) whole) in_a,
+          each_at {P = λ pair. cmp it.key pair.0 ≡ Less} b two.0 in_b.1)
+      where
+        lower : (xs : List (K × V)) (y : K × V) (ys : List (K × V)) → Ascending cmp (xs ++ y ∷ ys)
+            → Each (λ e. cmp e.0 y.0 ≡ Less) xs
+        lower [] _ _ _ = tt
+        lower (_ ∷ xs) y ys it = ((each_parts xs (y ∷ ys) it.0).1.0, lower xs y ys it.1)
+
+    around : (side : Bool) (near far : List ℕ) (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+        → Ascending cmp (pairs_at nodes (lay side near (lay side [ at ] far)))
+        → Each (λ p. p < length nodes) (lay side near (lay side [ at ] far))
+        → Around side it near far
+    around false near far at there sorted within = row near far at there sorted within
+    around true near far at there sorted within =
+        let shape = append_assoc far [ at ] near in
+        let got = row far near at there (subst (λ e. Ascending cmp (pairs_at nodes e)) shape sorted)
+              (subst (Each λ p. p < length nodes) shape within) in
+        (got.1, got.0, got.3, got.2)
+
+    pub reached_is : (side : Bool) (end : Bound K) (p : ℕ) {it : nodes-Node K V} → get_elem? nodes p ≡ Some it
+        → reached cmp side end nodes p ≡ reaches cmp side end it.key
+    reached_is side end p there = ap (λ e. elim e as (λ _. Bool) [ None ↦ false | Some it ↦ reaches cmp side end it.key ]) there
+
+    -- A test that a key passes is passed by those that are further, and one that it fails is failed by the nearer ones.
+    all_pass : (side : Bool) (end : Bound K) (key : K) (places : List ℕ) → reaches cmp side end key ≡ true
+        → Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × Further side key other.key) places
+        → Each (λ p. reached cmp side end nodes p ≡ true) places
+    all_pass side end key places is =
+        each_map places λ p it. reached_is side end p it.1 ∙ further_reaches side end key it.0.key it.2 is
+
+    all_fail : (side : Bool) (end : Bound K) (key : K) (places : List ℕ) → reaches cmp side end key ≡ false
+        → Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × Further side other.key key) places
+        → Each (λ p. reached cmp side end nodes p ≡ false) places
+    all_fail side end key places is =
+        each_map places λ p it. reached_is side end p it.1 ∙ by_test (reaches cmp side end it.0.key) refl it.2
+      where
+        by_test : (t : Bool) {other : K} → reaches cmp side end other ≡ t → Further side other key → t ≡ false
+        by_test false _ _ = refl
+        by_test true {other} passes further = absurd (grind only (sym is ∙ further_reaches side end other key further passes))
+
+    -- ---- One step of the way to the end of a range
+
+    pub seek_yes : (side : Bool) (end : Bound K) (near far : List ℕ) (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+        → Ascending cmp (pairs_at nodes (lay side near (lay side [ at ] far)))
+        → Each (λ p. p < length nodes) (lay side near (lay side [ at ] far))
+        → reaches cmp side end it.key ≡ true
+        → Ascending cmp (pairs_at nodes near)
+          × (kept (reached cmp side end nodes) (lay side near (lay side [ at ] far))
+            ≡ lay side (kept (reached cmp side end nodes) near) (lay side [ at ] far))
+    seek_yes side end near far at {it} there sorted within is =
+        let test = reached cmp side end nodes in
+        let (one, _, _, beyond) = around side near far at there sorted within in
+        (one,
+          kept_lay test side near (lay side [ at ] far)
+          ∙ ap (lay side (kept test near)) (kept_lay test side [ at ] far
+            ∙ ap (λ e. lay side e (kept test far)) (kept_all test [ at ] (reached_is side end at there ∙ is, tt))
+            ∙ ap (lay side [ at ]) (kept_all test far (all_pass side end it.key far is beyond))))
+
+    pub seek_no : (side : Bool) (end : Bound K) (near far : List ℕ) (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+        → Ascending cmp (pairs_at nodes (lay side near (lay side [ at ] far)))
+        → Each (λ p. p < length nodes) (lay side near (lay side [ at ] far))
+        → reaches cmp side end it.key ≡ false
+        → Ascending cmp (pairs_at nodes far)
+          × (kept (reached cmp side end nodes) (lay side near (lay side [ at ] far)) ≡ kept (reached cmp side end nodes) far)
+    seek_no side end near far at {it} there sorted within is =
+        let test = reached cmp side end nodes in
+        let (_, two, before, _) = around side near far at there sorted within in
+        (two,
+          kept_lay test side near (lay side [ at ] far)
+          ∙ ap (λ e. lay side e (kept test (lay side [ at ] far))) (kept_none test near (all_fail side end it.key near is before))
+          ∙ none_lay side (kept test (lay side [ at ] far))
+          ∙ kept_lay test side [ at ] far
+          ∙ ap (λ e. lay side e (kept test far)) (kept_none test [ at ] (reached_is side end at there ∙ is, tt))
+          ∙ none_lay side (kept test far))
+
+    -- ---- Both ends of a range
+
+    each_kept : {P : ℕ → Type 0} (test : ℕ → Bool) (places : List ℕ) → Each P places → Each P (kept test places)
+    each_kept _ [] _ = tt
+    each_kept {P} test (p ∷ rest) all = by_test (test p) (each_kept {P = P} test rest all.1)
+      where
+        by_test : (t : Bool) → Each P (kept test rest) → Each P (cond t (p ∷ kept test rest) (kept test rest))
+        by_test true later = (all.0, later)
+        by_test false later = later
+
+    -- What isn't after the end comes first.
+    prefix : (end : Bound K) (places : List ℕ) → Ascending cmp (pairs_at nodes places) → Each (λ p. p < length nodes) places
+        → (post : List ℕ) × (places ≡ kept (reached cmp true end nodes) places ++ post)
+    prefix _ [] _ _ = ([], refl)
+    prefix end (p ∷ rest) sorted within =
+        let there = has_some nodes p within.0 in
+        let (_, later, _, beyond) = row [] rest p there.1 sorted within in
+        let test = reached cmp true end nodes in
+        by_test (reaches cmp true end there.0.key) refl there.1 beyond (prefix end rest later within.1)
+      where
+        by_test : (t : Bool) {it : nodes-Node K V} → reaches cmp true end it.key ≡ t → get_elem? nodes p ≡ Some it
+            → Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × (cmp it.key other.key ≡ Less)) rest
+            → (post : List ℕ) × (rest ≡ kept (reached cmp true end nodes) rest ++ post)
+            → (post : List ℕ) × (p ∷ rest ≡ kept (reached cmp true end nodes) (p ∷ rest) ++ post)
+        by_test true passes there _ (post, is) =
+            (post, ap (λ e. p ∷ e) is
+              ∙ ap (λ e. cond e (p ∷ kept (reached cmp true end nodes) rest) (kept (reached cmp true end nodes) rest) ++ post)
+                  (sym (reached_is true end p there ∙ passes)))
+        by_test false {it} fails there beyond _ =
+            (p ∷ rest, ap (λ e. e ++ p ∷ rest)
+              (sym (kept_none (reached cmp true end nodes) (p ∷ rest)
+                (reached_is true end p there ∙ fails, all_fail true end it.key rest fails beyond))))
+
+    -- Walks from both ends of a range pass these places, `some` from the start and `places` in all.
+    abbrev pub Overlaps : (end : Bound K) (places some : List ℕ) → Type 0
+    Overlaps end places some =
+        (pre : List ℕ) × (post : List ℕ) × (kept (reached cmp true end nodes) some ≢ [])
+        × (places ≡ pre ++ (kept (reached cmp true end nodes) some ++ post))
+        × (some ≡ kept (reached cmp true end nodes) some ++ post)
+        × (kept (reached cmp true end nodes) places ≡ pre ++ kept (reached cmp true end nodes) some)
+
+    -- The first key that isn't before the start is before the end.
+    pub overlap : (start end : Bound K) (places : List ℕ) → Ascending cmp (pairs_at nodes places) → Each (λ p. p < length nodes) places
+        → (at : ℕ) (more : List ℕ) → kept (reached cmp false start nodes) places ≡ at ∷ more → reached cmp true end nodes at ≡ true
+        → Overlaps end places (kept (reached cmp false start nodes) places)
+    overlap _ _ [] _ _ _ _ none _ = absurd (grind only none)
+    overlap start end (p ∷ rest) sorted within at more first_is passes =
+        let there = has_some nodes p within.0 in
+        let (_, later, _, beyond) = row [] rest p there.1 sorted within in
+        by_test (reaches cmp false start there.0.key) refl there.1 beyond first_is (overlap start end rest later within.1 at more)
+      where
+        by_test : (t : Bool) {it : nodes-Node K V} → reaches cmp false start it.key ≡ t → get_elem? nodes p ≡ Some it
+            → Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × (cmp it.key other.key ≡ Less)) rest
+            → kept (reached cmp false start nodes) (p ∷ rest) ≡ at ∷ more
+            → (kept (reached cmp false start nodes) rest ≡ at ∷ more → reached cmp true end nodes at ≡ true
+              → Overlaps end rest (kept (reached cmp false start nodes) rest))
+            → Overlaps end (p ∷ rest) (kept (reached cmp false start nodes) (p ∷ rest))
+        by_test true {it} begins there beyond first_is _ =
+            let everything : kept (reached cmp false start nodes) (p ∷ rest) ≡ p ∷ rest =
+              kept_all (reached cmp false start nodes) (p ∷ rest)
+                (reached_is false start p there ∙ begins, all_pass false start it.key rest begins beyond) in
+            let at_is : p ≡ at = grind only (sym everything ∙ first_is) in
+            let here : reached cmp true end nodes p ≡ true = ap (reached cmp true end nodes) at_is ∙ passes in
+            let (post, post_is) = prefix end (p ∷ rest) sorted within in
+            let some : kept (reached cmp true end nodes) (p ∷ rest) ≢ [] = λ e.
+              grind only (sym (ap (λ e. cond e (p ∷ kept (reached cmp true end nodes) rest) (kept (reached cmp true end nodes) rest)) here) ∙ e) in
+            subst (Overlaps end (p ∷ rest)) (sym everything) ([], post, some, post_is, post_is, refl)
+        by_test false {it} fails there beyond first_is later =
+            let skipped : kept (reached cmp false start nodes) (p ∷ rest) ≡ kept (reached cmp false start nodes) rest =
+              ap (λ e. cond e (p ∷ kept (reached cmp false start nodes) rest) (kept (reached cmp false start nodes) rest))
+                (reached_is false start p there ∙ fails) in
+            let first_later = sym skipped ∙ first_is in
+            let (pre, post, some, whole, front_is, back_is) = later first_later passes in
+            let beyond_at = subst (Each λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × (cmp it.key other.key ≡ Less))
+                  first_later (each_kept {P = λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × (cmp it.key other.key ≡ Less)}
+                    (reached cmp false start nodes) rest beyond) in
+            let (other, other_there, less) = beyond_at.0 in
+            let here : reached cmp true end nodes p ≡ true =
+              reached_is true end p there
+              ∙ earlier_reaches end it.key other.key less (sym (reached_is true end at other_there) ∙ passes) in
+            subst (Overlaps end (p ∷ rest)) (sym skipped)
+              (p ∷ pre, post, some, ap (λ e. p ∷ e) whole, front_is,
+                ap (λ e. cond e (p ∷ kept (reached cmp true end nodes) rest) (kept (reached cmp true end nodes) rest)) here
+                ∙ ap (λ e. p ∷ e) back_is)
+
+    -- Or it is after the end, and so are all others.
+    pub no_overlap : (start end : Bound K) (places : List ℕ) → Ascending cmp (pairs_at nodes places) → Each (λ p. p < length nodes) places
+        → (at : ℕ) (more : List ℕ) → kept (reached cmp false start nodes) places ≡ at ∷ more → reached cmp true end nodes at ≡ false
+        → kept (reached cmp true end nodes) (kept (reached cmp false start nodes) places) ≡ []
+    no_overlap _ _ [] _ _ _ _ none _ = absurd (grind only none)
+    no_overlap start end (p ∷ rest) sorted within at more first_is past =
+        let there = has_some nodes p within.0 in
+        let (_, later, _, beyond) = row [] rest p there.1 sorted within in
+        by_test (reaches cmp false start there.0.key) refl there.1 beyond first_is (no_overlap start end rest later within.1 at more)
+      where
+        by_test : (t : Bool) {it : nodes-Node K V} → reaches cmp false start it.key ≡ t → get_elem? nodes p ≡ Some it
+            → Each (λ p. (other : nodes-Node K V) × (get_elem? nodes p ≡ Some other) × (cmp it.key other.key ≡ Less)) rest
+            → kept (reached cmp false start nodes) (p ∷ rest) ≡ at ∷ more
+            → (kept (reached cmp false start nodes) rest ≡ at ∷ more → reached cmp true end nodes at ≡ false
+              → kept (reached cmp true end nodes) (kept (reached cmp false start nodes) rest) ≡ [])
+            → kept (reached cmp true end nodes) (kept (reached cmp false start nodes) (p ∷ rest)) ≡ []
+        by_test true {it} begins there beyond first_is _ =
+            let everything : kept (reached cmp false start nodes) (p ∷ rest) ≡ p ∷ rest =
+              kept_all (reached cmp false start nodes) (p ∷ rest)
+                (reached_is false start p there ∙ begins, all_pass false start it.key rest begins beyond) in
+            let at_is : p ≡ at = grind only (sym everything ∙ first_is) in
+            let here : reached cmp true end nodes p ≡ false = ap (reached cmp true end nodes) at_is ∙ past in
+            ap (kept (reached cmp true end nodes)) everything
+            ∙ kept_none (reached cmp true end nodes) (p ∷ rest)
+              (here, all_fail true end it.key rest (sym (reached_is true end p there) ∙ here) beyond)
+        by_test false fails there _ first_is later =
+            let skipped : kept (reached cmp false start nodes) (p ∷ rest) ≡ kept (reached cmp false start nodes) rest =
+              ap (λ e. cond e (p ∷ kept (reached cmp false start nodes) rest) (kept (reached cmp false start nodes) rest))
+                (reached_is false start p there ∙ fails) in
+            ap (kept (reached cmp true end nodes)) skipped ∙ later (sym skipped ∙ first_is) past
+
+    -- The pairs at the places that pass are the pairs that pass.
+    pub pairs_kept : (side : Bool) (end : Bound K) (places : List ℕ)
+        → pairs_at nodes (kept (reached cmp side end nodes) places) ≡ kept (λ pair. reaches cmp side end pair.0) (pairs_at nodes places)
+    pairs_kept _ _ [] = refl
+    pairs_kept side end (p ∷ rest) = by_get (get_elem? nodes p) refl (pairs_kept side end rest)
+      where
+        by_get : (got : Option (nodes-Node K V)) → get_elem? nodes p ≡ got
+            → pairs_at nodes (kept (reached cmp side end nodes) rest) ≡ kept (λ pair. reaches cmp side end pair.0) (pairs_at nodes rest)
+            → pairs_at nodes (kept (reached cmp side end nodes) (p ∷ rest)) ≡ kept (λ pair. reaches cmp side end pair.0) (pairs_at nodes (p ∷ rest))
+        by_get None none later =
+            ap (λ e. pairs_at nodes (cond (elim e as (λ _. Bool) [ None ↦ false | Some it ↦ reaches cmp side end it.key ])
+                (p ∷ kept (reached cmp side end nodes) rest) (kept (reached cmp side end nodes) rest))) none
+            ∙ later
+            ∙ ap (λ e. kept (λ pair. reaches cmp side end pair.0)
+                (elim e as (λ _. List (K × V)) [ None ↦ pairs_at nodes rest | Some it ↦ item_of it ∷ pairs_at nodes rest ])) (sym none)
+        by_get (Some it) there later =
+            by_test (reaches cmp side end it.key) refl
+            ∙ ap (kept λ pair. reaches cmp side end pair.0) (sym (at_here p rest there))
+          where
+            by_test : (t : Bool) → reaches cmp side end it.key ≡ t
+                → pairs_at nodes (kept (reached cmp side end nodes) (p ∷ rest)) ≡ kept (λ pair. reaches cmp side end pair.0) (item_of it ∷ pairs_at nodes rest)
+            by_test true is =
+                ap (λ e. pairs_at nodes (cond e (p ∷ kept (reached cmp side end nodes) rest) (kept (reached cmp side end nodes) rest)))
+                  (reached_is side end p there ∙ is)
+                ∙ at_here p (kept (reached cmp side end nodes) rest) there ∙ ap (λ e. item_of it ∷ e) later
+                ∙ ap (λ e. cond e (item_of it ∷ kept (λ pair. reaches cmp side end pair.0) (pairs_at nodes rest))
+                    (kept (λ pair. reaches cmp side end pair.0) (pairs_at nodes rest))) (sym is)
+            by_test false is =
+                ap (λ e. pairs_at nodes (cond e (p ∷ kept (reached cmp side end nodes) rest) (kept (reached cmp side end nodes) rest)))
+                  (reached_is side end p there ∙ is)
+                ∙ later
+                ∙ ap (λ e. cond e (item_of it ∷ kept (λ pair. reaches cmp side end pair.0) (pairs_at nodes rest))
+                    (kept (λ pair. reaches cmp side end pair.0) (pairs_at nodes rest))) (sym is)
+
+  -- ---- The whole tree
+
+  pub spots_pairs : (t : Tree (K × V)) → Filled (items nodes) t → pairs_at nodes (spots t) ≡ flat t
+  unfolding spots
+  spots_pairs leaf _ = refl
+  spots_pairs (node at red x l r) it =
+      let there = has_some nodes at (let long = length_map item_of nodes in let below = at_bound (items nodes) at it.0 in omega only (long, below)) in
+      ap (pairs_at nodes) (spots_node at red x l r)
+      ∙ at_append (spots l) (at ∷ spots r)
+      ∙ ap (λ e. pairs_at nodes (spots l) ++ e) (at_here at (spots r) there.1 ∙ ap (λ e. e ∷ pairs_at nodes (spots r)) (sym (item_there nodes at there.1 it.0)))
+      ∙ ap (λ e. e ++ x ∷ pairs_at nodes (spots r)) (spots_pairs l it.1)
+      ∙ ap (λ e. flat l ++ x ∷ e) (spots_pairs r it.2)
+      ∙ sym (flat_node at red x l r)
+
+pub stands_within : (all : List nodes-Link) (at : ℕ) → Stands all at → Each (λ p. p < length all) (places_at all at)
+stands_within all at (t, linked, is, low) =
+    subst (Each λ p. p < length all) (sym (ap (places_at all) is ∙ places_are all (length all) t low linked)) (within_all all t linked)

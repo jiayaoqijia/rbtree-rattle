@@ -1,0 +1,108 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- No repair changes which items there are, or their order and places.
+
+from RattleGenerated.Prelude use [], Bool, List, cond, false, refl, true, ℕ, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+from Rattle.rbtree.specs.Links use same, uses
+from Rattle.rbtree.specs.Trees use
+    Tree, blackened, cells, fixed, fork, is_red, joined, leaf, leaned, leaned_black, leaned_in, node, settled, turned
+
+mod _ {A : Type 0} where
+  -- How many of the cells have this place.
+  abbrev pub tally : ℕ → List (ℕ × A) → ℕ
+  tally _ [] = 0
+  tally p (cell ∷ rest) = same p cell.0 + tally p rest
+
+  pub tally_append : (p : ℕ) (one other : List (ℕ × A)) → tally p (one ++ other) ≡ tally p one + tally p other
+  tally_append _ [] _ = omega
+  tally_append p (cell ∷ rest) other = let later = tally_append p rest other in omega only later
+
+  pub uses_cells : (p : ℕ) (t : Tree A) → uses p t ≡ tally p (cells t)
+  uses_cells _ leaf = refl
+  uses_cells p (node at _ x l r) =
+      let one = uses_cells p l in
+      let two = uses_cells p r in
+      let both = tally_append p (cells l) ((at, x) ∷ cells r) in
+      omega only (one, two, both)
+
+  pub same_uses : (t s : Tree A) → cells t ≡ cells s → (p : ℕ) → uses p t ≡ uses p s
+  same_uses t s is p = uses_cells p t ∙ ap (tally p) is ∙ sym (uses_cells p s)
+
+  pub blackened_cells : (t : Tree A) → cells (blackened t) ≡ cells t
+  blackened_cells leaf = refl
+  blackened_cells (node _ _ _ _ _) = refl
+
+  mod _ (at : ℕ) (x : A) where
+    turned_cells : (side : Bool) (b : ℕ) (y : A) (outer inner f : Tree A)
+        → cells (turned side at x b y outer inner f) ≡ cells (fork side at false x (fork side b true y outer inner) f)
+    turned_cells false b y outer leaf f = simp append_assoc
+    turned_cells false b y outer (node c false z l r) f = simp append_assoc
+    turned_cells false b y outer (node c true z l r) f = simp append_assoc
+    turned_cells true b y outer leaf f = simp append_assoc
+    turned_cells true b y outer (node c false z l r) f = simp append_assoc
+    turned_cells true b y outer (node c true z l r) f = simp append_assoc
+
+    dyed_cells : (side : Bool) (b : ℕ) (y : A) (outer inner f : Tree A)
+        → cells (fork side at true x (fork side b false y outer inner) (blackened f))
+          ≡ cells (fork side at false x (fork side b true y outer inner) f)
+    dyed_cells false b y outer inner f = ap (λ it. (cells outer ++ (b, y) ∷ cells inner) ++ (at, x) ∷ it) (blackened_cells f)
+    dyed_cells true b y outer inner f = ap (λ it. it ++ (at, x) ∷ (cells inner ++ (b, y) ∷ cells outer)) (blackened_cells f)
+
+    either_way : {P : Tree A → Type 0} {one two : Tree A} (p : Bool) → P one → P two → P (cond p one two)
+    either_way true first _ = first
+    either_way false _ second = second
+
+    settled_cells : (side : Bool) (b : ℕ) (y : A) (outer inner f : Tree A)
+        → cells (settled side at x b y outer inner f) ≡ cells (fork side at false x (fork side b true y outer inner) f)
+    settled_cells side b y outer inner f =
+        let P : Tree A → Type 0 = λ it. cells it ≡ cells (fork side at false x (fork side b true y outer inner) f) in
+        either_way {P = P} (is_red inner || is_red outer)
+          (either_way {P = P} (is_red f) (dyed_cells side b y outer inner f) (turned_cells side b y outer inner f)) refl
+
+    pub fixed_cells : (side red : Bool) (n f : Tree A) → cells (fixed side at red x n f) ≡ cells (fork side at red x n f)
+    fixed_cells side true n f = refl
+    fixed_cells side false leaf f = refl
+    fixed_cells side false (node b false y l r) f = refl
+    fixed_cells false false (node b true y l r) f = settled_cells false b y l r f
+    fixed_cells true false (node b true y l r) f = settled_cells true b y r l f
+
+    leaned_in_cells : (side red : Bool) (s : Tree A) (b : ℕ) (y : A) (inner outer : Tree A)
+        → cells (leaned_in side at red x s b y inner outer).0 ≡ cells (fork side at red x s (fork side b false y inner outer))
+    leaned_in_cells false red s b y leaf outer = simp append_assoc
+    leaned_in_cells false red s b y (node c false z l r) outer = simp append_assoc
+    leaned_in_cells false red s b y (node c true z l r) outer = simp append_assoc
+    leaned_in_cells true red s b y leaf outer = simp append_assoc
+    leaned_in_cells true red s b y (node c false z l r) outer = simp append_assoc
+    leaned_in_cells true red s b y (node c true z l r) outer = simp append_assoc
+
+    leaned_other_cells : (side red : Bool) (s : Tree A) (b : ℕ) (y : A) (inner outer : Tree A)
+        → cells (cond (is_red outer) (fork side b red y (fork side at false x s inner) (blackened outer), false)
+              (leaned_in side at red x s b y inner outer)).0
+          ≡ cells (fork side at red x s (fork side b false y inner outer))
+    leaned_other_cells side red s b y inner leaf = leaned_in_cells side red s b y inner leaf
+    leaned_other_cells side red s b y inner (node o false w l r) = leaned_in_cells side red s b y inner (node o false w l r)
+    leaned_other_cells false red s b y inner (node o true w l r) = simp append_assoc
+    leaned_other_cells true red s b y inner (node o true w l r) = simp append_assoc
+
+    pub leaned_black_cells : (side red : Bool) (s other : Tree A)
+        → cells (leaned_black side at red x s other).0 ≡ cells (fork side at red x s other)
+    leaned_black_cells side red s leaf = refl
+    leaned_black_cells false red s (node b color y l r) = leaned_other_cells false red s b y l r
+    leaned_black_cells true red s (node b color y l r) = leaned_other_cells true red s b y r l
+
+    pub leaned_cells : (side red : Bool) (s other : Tree A)
+        → cells (leaned side at red x s other).0 ≡ cells (fork side at red x s other)
+    leaned_cells side red s leaf = refl
+    leaned_cells side red s (node b false y l r) = leaned_black_cells side red s (node b false y l r)
+    leaned_cells false red s (node b true y l r) =
+        ap (λ it. it ++ (b, y) ∷ cells r) (leaned_black_cells false true s l) ∙ append_assoc (cells s) _ _
+    leaned_cells true red s (node b true y l r) =
+        ap (λ it. cells l ++ (b, y) ∷ it) (leaned_black_cells true true s r) ∙ sym (append_assoc (cells l) _ _)
+
+    pub joined_cells : (side red : Bool) (part : Tree A × Bool) (other : Tree A)
+        → cells (joined side at red x part other).0 ≡ cells (fork side at red x part.0 other)
+    joined_cells side red (t, true) other = leaned_cells side red t other
+    joined_cells side red (t, false) other = refl

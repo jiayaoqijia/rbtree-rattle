@@ -1,0 +1,181 @@
+// Copyright 2026 The rbtree-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Walking through a tree from either end, without links to parents.
+
+ghost { from native.List use get_elem? };
+ghost { from Rattle.rbtree.specs.Walks use AllStand, Stands, Walks, ahead, between, kept, lay, places_at, reached, reaches };
+ghost { from Rattle.rbtree.specs.Links use links };
+
+use crate::NIL;
+use crate::nodes::Node;
+use std::ops::Bound::{self, Excluded, Included, Unbounded};
+
+/// Goes down on the near side, and keeps the way.
+#[inline]
+pub(crate) fn dive<K, V>(nodes: &[Node<K, V>], path: &mut Vec<usize>, mut at: usize, side: bool)
+    requires at { Stands (links nodes.now) at }
+    requires path { AllStand (links nodes.now) path.old }
+    ensures stands { AllStand (links nodes.now) path.new }
+    ensures ahead { ahead side (links nodes.now) path.new ≡ lay side (places_at (links nodes.now) at) (ahead side (links nodes.now) path.old) }
+{
+    while let Some(node) = nodes.get(at) {
+        path.push(at);
+        at = node.link.near(side);
+    }
+}
+
+/// Takes the next place of a walk.
+#[inline]
+fn step<K, V>(nodes: &[Node<K, V>], path: &mut Vec<usize>, side: bool) -> Option<usize>
+    requires { AllStand (links nodes.now) path.old }
+    ensures stands { AllStand (links nodes.now) path.new }
+    ensures gives {
+        elim result [
+            | None ↦ (path.old ≡ []) × (path.new ≡ [])
+            | Some at ↦ (at < length nodes.now)
+                × (ahead side (links nodes.now) path.old ≡ lay side [ at ] (ahead side (links nodes.now) path.new))
+        ]
+    }
+{
+    let at = path.pop()?;
+    let next = nodes[at].link.far(side);
+    dive(nodes, path, next, side);
+    Some(at)
+}
+
+/// Takes the next place of one of two walks towards each other. The first is the one from the left, if
+/// `side` is false. Where they meet, both end.
+#[inline]
+pub(crate) fn turn<K, V>(
+    nodes: &[Node<K, V>],
+    near: &mut Vec<usize>,
+    far: &mut Vec<usize>,
+    side: bool,
+) -> Option<usize>
+    requires { AllStand (links nodes.now) near.old }
+    ensures {
+        (root : ℕ) → Walks (links nodes.now) root (cond side far.old near.old) (cond side near.old far.old)
+        → Walks (links nodes.now) root (cond side far.new near.new) (cond side near.new far.new)
+          × (let old = between nodes.now root (cond side far.old near.old) (cond side near.old far.old) in
+            let new = between nodes.now root (cond side far.new near.new) (cond side near.new far.new) in
+            elim result [
+                | None ↦ (old ≡ []) × (new ≡ [])
+                | Some at ↦ (it : types.nodes-Node K V) × (get_elem? nodes.now at ≡ Some it)
+                    × (old ≡ lay side [ specs.item_of it ] new)
+            ])
+    }
+{
+    let at = step(nodes, near, side)?;
+    if let Some(&end) = far.last() {
+        if end == at {
+            near.clear();
+            far.clear();
+        }
+    }
+    Some(at)
+}
+
+/// Whether a key isn't before the start of a range, or, if `side` is true, isn't after its end.
+#[inline(always)]
+fn reaches<K: Ord>(end: Bound<&K>, key: &K, side: bool) -> bool
+    ensures { result ≡ reaches K-Ord.cmp side (specs.bound.read end) key.now }
+{
+    match end {
+        Unbounded => true,
+        Included(end) => {
+            if side {
+                key.cmp(end).is_le()
+            } else {
+                end.cmp(key).is_le()
+            }
+        }
+        Excluded(end) => {
+            if side {
+                key.cmp(end).is_lt()
+            } else {
+                end.cmp(key).is_lt()
+            }
+        }
+    }
+}
+
+/// Starts a walk at one end of a range.
+fn seek<K: Ord, V>(nodes: &[Node<K, V>], root: usize, end: Bound<&K>, side: bool) -> Vec<usize>
+    requires { Stands (links nodes.now) root }
+    ensures stands { AllStand (links nodes.now) result }
+    ensures ahead {
+        specs.Ascending K-Ord.cmp (specs.pairs_at nodes.now (places_at (links nodes.now) root))
+        → ahead side (links nodes.now) result
+          ≡ kept (reached K-Ord.cmp side (specs.bound.read end) nodes.now) (places_at (links nodes.now) root)
+    }
+{
+    let mut path = Vec::new();
+    let mut at = root;
+    while let Some(node) = nodes.get(at) {
+        if reaches(end, &node.key, side) {
+            path.push(at);
+            at = node.link.near(side);
+        } else {
+            at = node.link.far(side);
+        }
+    }
+    path
+}
+
+/// Starts two walks from the ends of a range. Both are empty if no key is in it.
+pub(crate) fn seek_both<K: Ord, V>(
+    nodes: &[Node<K, V>],
+    root: usize,
+    start: Bound<&K>,
+    end: Bound<&K>,
+) -> (Vec<usize>, Vec<usize>)
+    requires { specs.Sound K-Ord.cmp nodes.now root }
+    ensures walks { Walks (links nodes.now) root result.0 result.1 }
+    ensures gives {
+        between nodes.now root result.0 result.1
+        ≡ specs.in_range K-Ord.cmp (specs.bound.read start) (specs.bound.read end) (specs.pairs nodes.now root)
+    }
+{
+    let front = seek(nodes, root, start, false);
+    if let Some(&at) = front.last() {
+        if reaches(end, &nodes[at].key, true) {
+            return (front, seek(nodes, root, end, true));
+        }
+    }
+    (Vec::new(), Vec::new())
+}
+
+/// Starts two walks from the ends of the tree.
+pub(crate) fn both_ends<K, V>(nodes: &[Node<K, V>], root: usize) -> (Vec<usize>, Vec<usize>)
+    requires { Stands (links nodes.now) root }
+    ensures {
+        (cmp : K → K → specs.Ordering) → specs.Sound cmp nodes.now root
+        → Walks (links nodes.now) root result.0 result.1
+          × (between nodes.now root result.0 result.1 ≡ specs.pairs nodes.now root)
+    }
+{
+    let mut front = Vec::new();
+    let mut back = Vec::new();
+    dive(nodes, &mut front, root, false);
+    dive(nodes, &mut back, root, true);
+    (front, back)
+}
+
+/// The first place, or the last if `side` is true, or `NIL`.
+#[inline]
+pub(crate) fn end_of<K, V>(nodes: &[Node<K, V>], root: usize, side: bool) -> usize
+    requires { Stands (links nodes.now) root }
+    ensures {
+        (t : specs.Tree (K × V)) → specs.Linked (specs.links nodes.now) t → root ≡ specs.root_of t
+        → result ≡ specs.end_place types.NIL side t
+    }
+{
+    let mut end = NIL;
+    let mut at = root;
+    while let Some(node) = nodes.get(at) {
+        end = at;
+        at = node.link.near(side);
+    }
+    end
+}

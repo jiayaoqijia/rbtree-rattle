@@ -1,0 +1,570 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Every repair gives a tree its shape back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, cond, false, inl, inr, length, not, refl, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.specs.Trees use
+    Calm, Level, RedBlack, Tree, blackened, cells, cut, end_item, end_place, far, fixed, fork, grown, height, is_red,
+    joined, leaf, leaned, leaned_black, leaned_in, max, near, node, place, settled, spliced, turned, unhooked,
+    without_end
+from Rattle.rbtree.crate.proofs.Mending use as_fork, red_fork
+from native.Bits use two-pow-le-two-pow
+from native.List use length-append
+from native.Nat use le_trans, mul-le-mul, pow-add
+
+or_true : (a b : Bool) → (a || b) ≡ true → a ≡ false → b ≡ true
+or_true false _ is _ = is
+or_true true _ _ is = absurd (grind only is)
+
+-- A black node counts, and a red one doesn't.
+abbrev pub above : Bool → ℕ → ℕ
+above true k = k
+above false k = suc k
+
+mod _ {A : Type 0} where
+  -- ---- A node's children have these levels
+
+  pub level_node : (h at : ℕ) (red : Bool) (x : A) (l r : Tree A)
+      → Level h (node at red x l r)
+      → (k : ℕ) × (h ≡ above red k) × Level k l × Level k r
+  level_node h _ true _ _ _ it = (h, refl, it.0, it.1)
+  level_node zero _ false _ _ _ it = absurd it
+  level_node (suc k) _ false _ _ _ it = (k, refl, it.0, it.1)
+
+  pub node_level : (k at : ℕ) (red : Bool) (x : A) (l r : Tree A) → Level k l → Level k r → Level (above red k) (node at red x l r)
+  node_level _ _ true _ _ _ l r = (l, r)
+  node_level _ _ false _ _ _ l r = (l, r)
+
+  pub level_fork : (side : Bool) (h at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+      → Level h (fork side at red x n f)
+      → (k : ℕ) × (h ≡ above red k) × Level k n × Level k f
+  level_fork false h at red x n f it = level_node h at red x n f it
+  level_fork true h at red x n f it = let (k, is, a, b) = level_node h at red x f n it in (k, is, b, a)
+
+  pub fork_level : (side : Bool) (k at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+      → Level k n → Level k f → Level (above red k) (fork side at red x n f)
+  fork_level false k at red x n f a b = node_level k at red x n f a b
+  fork_level true k at red x n f a b = node_level k at red x f n b a
+
+  abbrev pub BlackBelow : Bool → (n f : Tree A) → Type 0
+  BlackBelow red n f = red ≡ true → (is_red n ≡ false) × (is_red f ≡ false)
+
+  pub calm_fork : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+      → Calm (fork side at red x n f)
+      → BlackBelow red n f × Calm n × Calm f
+  calm_fork false _ _ _ _ _ it = it
+  calm_fork true _ _ _ _ _ it = (λ red. ((it.0 red).1, (it.0 red).0), it.2, it.1)
+
+  pub fork_calm : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+      → BlackBelow red n f → Calm n → Calm f
+      → Calm (fork side at red x n f)
+  fork_calm false _ _ _ _ _ low n f = (low, n, f)
+  fork_calm true _ _ _ _ _ low n f = (λ red. ((low red).1, (low red).0), f, n)
+
+  pub black_calm : (side : Bool) (at : ℕ) (x : A) (n f : Tree A) → Calm n → Calm f → Calm (fork side at false x n f)
+  black_calm side at x n f = fork_calm side at false x n f λ never. absurd (grind only never)
+
+  pub blackened_calm : (t : Tree A) → Calm t → Calm (blackened t)
+  blackened_calm leaf it = it
+  blackened_calm (node _ _ _ _ _) it = (λ never. absurd (grind only never), it.1, it.2)
+
+  pub blackened_black : (t : Tree A) → is_red (blackened t) ≡ false
+  blackened_black leaf = refl
+  blackened_black (node _ _ _ _ _) = refl
+
+  pub blackened_level : (k : ℕ) (t : Tree A) → is_red t ≡ true → Level k t → Level (suc k) (blackened t)
+  blackened_level _ leaf red _ = absurd (grind only red)
+  blackened_level _ (node _ false _ _ _) red _ = absurd (grind only red)
+  blackened_level _ (node _ true _ _ _) _ it = it
+
+  -- ---- After an insertion: only the root may have a red child too many
+
+  pub record Nearly (t : Tree A) : Type 0 where
+    pub left_calm : Calm (near false t)
+    pub right_calm : Calm (far false t)
+    pub one : is_red t ≡ true → (is_red (near false t) ≡ false) ⊎ (is_red (far false t) ≡ false)
+
+  pub calm_nearly : (t : Tree A) → Calm t → Nearly t
+  calm_nearly leaf _ = record { left_calm = tt; right_calm = tt; one = λ _. inl refl }
+  calm_nearly (node _ _ _ _ _) it = record { left_calm = it.1; right_calm = it.2; one = λ red. inl (it.0 red).0 }
+
+  flipped : {P Q : Type 0} → P ⊎ Q → Q ⊎ P
+  flipped (inl p) = inr p
+  flipped (inr q) = inl q
+
+  nearly_fork : (side : Bool) (at : ℕ) (x : A) (n f : Tree A) → Calm n → Calm f → is_red f ≡ false → Nearly (fork side at true x n f)
+  nearly_fork false _ _ _ _ n f black = record { left_calm = n; right_calm = f; one = λ _. inr black }
+  nearly_fork true _ _ _ _ n f black = record { left_calm = f; right_calm = n; one = λ _. inl black }
+
+  -- The near child, and its own children on both sides.
+  fork_nearly : (side : Bool) (at : ℕ) (x : A) (n f : Tree A) → Nearly (fork side at true x n f)
+      → Calm n × Calm f × ((is_red n ≡ false) ⊎ (is_red f ≡ false))
+  fork_nearly false _ _ _ _ it = (it.left_calm, it.right_calm, it.one refl)
+  fork_nearly true _ _ _ _ it = (it.right_calm, it.left_calm, flipped (it.one refl))
+
+  mod _ (side : Bool) (at : ℕ) (x : A) (b : ℕ) (y : A) where
+    turned_calm : (outer inner f : Tree A) → Calm outer → Calm inner → Calm f
+        → ((is_red outer ≡ false) ⊎ (is_red inner ≡ false))
+        → is_red f ≡ false
+        → Calm (turned side at x b y outer inner f)
+    turned_calm outer leaf f outer_calm inner_calm f_calm _ black =
+        black_calm side b y outer (fork side at true x leaf f) outer_calm
+          (fork_calm side at true x leaf f (λ _. (refl, black)) inner_calm f_calm)
+    turned_calm outer (node c false z l r) f outer_calm inner_calm f_calm _ black =
+        black_calm side b y outer (fork side at true x (node c false z l r) f) outer_calm
+          (fork_calm side at true x (node c false z l r) f (λ _. (refl, black)) inner_calm f_calm)
+    turned_calm outer (node c true z l r) f outer_calm inner_calm f_calm one black =
+        let inner = node c true z l r in
+        let black_outer : is_red outer ≡ false = elim one [ inl it ↦ it | inr never ↦ absurd (grind only never) ] in
+        let (low, m, n) = calm_fork side c true z (near side inner) (far side inner)
+              (subst Calm (as_fork side c true z l r) inner_calm) in
+        black_calm side c z (fork side b true y outer (near side inner)) (fork side at true x (far side inner) f)
+          (fork_calm side b true y outer (near side inner) (λ _. (black_outer, (low refl).0)) outer_calm m)
+          (fork_calm side at true x (far side inner) f (λ _. ((low refl).1, black)) n f_calm)
+
+    turned_level : (k : ℕ) (outer inner f : Tree A) → Level k outer → Level k inner → Level k f
+        → Level (suc k) (turned side at x b y outer inner f)
+    turned_level k outer leaf f o i g =
+        fork_level side k b false y outer (fork side at true x leaf f) o (fork_level side k at true x leaf f i g)
+    turned_level k outer (node c false z l r) f o i g =
+        fork_level side k b false y outer (fork side at true x (node c false z l r) f) o
+          (fork_level side k at true x (node c false z l r) f i g)
+    turned_level k outer (node c true z l r) f o i g =
+        let inner = node c true z l r in
+        let (j, is, m, n) = level_fork side k c true z (near side inner) (far side inner)
+              (subst (Level k) (as_fork side c true z l r) i) in
+        fork_level side k c false z (fork side b true y outer (near side inner)) (fork side at true x (far side inner) f)
+          (fork_level side k b true y outer (near side inner) o (subst (λ e. Level e (near side inner)) (sym is) m))
+          (fork_level side k at true x (far side inner) f (subst (λ e. Level e (far side inner)) (sym is) n) g)
+
+    settled_calm : (outer inner f : Tree A) → Calm outer → Calm inner → Calm f
+        → ((is_red outer ≡ false) ⊎ (is_red inner ≡ false))
+        → Calm (settled side at x b y outer inner f)
+    settled_calm outer inner f o i g one = by_colors (is_red inner) (is_red outer) (is_red f) refl refl refl
+      where
+        by_colors : (ri ro rf : Bool) → is_red inner ≡ ri → is_red outer ≡ ro → is_red f ≡ rf
+            → Calm (cond (ri || ro)
+                (cond rf (fork side at true x (fork side b false y outer inner) (blackened f)) (turned side at x b y outer inner f))
+                (fork side at false x (fork side b true y outer inner) f))
+        by_colors false false _ ie oe _ =
+            black_calm side at x (fork side b true y outer inner) f
+              (fork_calm side b true y outer inner (λ _. (oe, ie)) o i) g
+        by_colors true _ true _ _ _ =
+            fork_calm side at true x (fork side b false y outer inner) (blackened f)
+              (λ _. (red_fork side b false y outer inner, blackened_black f))
+              (black_calm side b y outer inner o i) (blackened_calm f g)
+        by_colors false true true _ _ _ =
+            fork_calm side at true x (fork side b false y outer inner) (blackened f)
+              (λ _. (red_fork side b false y outer inner, blackened_black f))
+              (black_calm side b y outer inner o i) (blackened_calm f g)
+        by_colors true _ false _ _ fe = turned_calm outer inner f o i g one fe
+        by_colors false true false _ _ fe = turned_calm outer inner f o i g one fe
+
+    settled_level : (k : ℕ) (outer inner f : Tree A) → Level k outer → Level k inner → Level k f
+        → Level (suc k) (settled side at x b y outer inner f)
+    settled_level k outer inner f o i g = by_colors (is_red inner || is_red outer) (is_red f) refl
+      where
+        by_colors : (either rf : Bool) → is_red f ≡ rf
+            → Level (suc k) (cond either
+                (cond rf (fork side at true x (fork side b false y outer inner) (blackened f)) (turned side at x b y outer inner f))
+                (fork side at false x (fork side b true y outer inner) f))
+        by_colors false _ _ =
+            fork_level side k at false x (fork side b true y outer inner) f (fork_level side k b true y outer inner o i) g
+        by_colors true true fe =
+            fork_level side (suc k) at true x (fork side b false y outer inner) (blackened f)
+              (fork_level side k b false y outer inner o i) (blackened_level k f fe g)
+        by_colors true false _ = turned_level k outer inner f o i g
+
+  mod _ (side : Bool) (at : ℕ) (x : A) where
+    pub fixed_calm : (n f : Tree A) → Nearly n → Calm f → Calm (fixed side at false x n f)
+    fixed_calm leaf f _ g = black_calm side at x leaf f tt g
+    fixed_calm (node b false y l r) f it g =
+        black_calm side at x (node b false y l r) f (λ never. absurd (grind only never), it.left_calm, it.right_calm) g
+    fixed_calm (node b true y l r) f it g =
+        let n = node b true y l r in
+        let (o, i, one) = fork_nearly side b y (near side n) (far side n) (subst Nearly (as_fork side b true y l r) it) in
+        settled_calm side at x b y (near side n) (far side n) f o i g one
+
+    pub fixed_level : (h : ℕ) (red : Bool) (n f : Tree A) → Level h (fork side at red x n f) → Level h (fixed side at red x n f)
+    fixed_level _ true _ _ it = it
+    fixed_level _ false leaf _ it = it
+    fixed_level _ false (node _ false _ _ _) _ it = it
+    fixed_level h false (node b true y l r) f it =
+        let n = node b true y l r in
+        let (k, is, a, g) = level_fork side h at false x n f it in
+        let (j, same_k, o, i) = level_fork side k b true y (near side n) (far side n) (subst (Level k) (as_fork side b true y l r) a) in
+        subst (λ e. Level e (fixed side at false x n f)) (sym is)
+          (settled_level side at x b y k (near side n) (far side n) f
+            (subst (λ e. Level e (near side n)) (sym same_k) o) (subst (λ e. Level e (far side n)) (sym same_k) i) g)
+
+-- An insertion keeps the levels, and leaves no red pair below a black root.
+mod _ {K V : Type 0} (query : K → Ordering) (new : ℕ) (pair : K × V) where
+  pub grown_level : (h : ℕ) (t : Tree (K × V)) → Level h t → Level h (grown query new pair t)
+  grown_level _ leaf it = (it, it)
+  grown_level h (node at red x l r) it =
+      let (k, is, a, b) = level_node h at red x l r it in
+      let less : Level (above red k) (fixed false at red x (grown query new pair l) r) =
+        fixed_level false at x (above red k) red (grown query new pair l) r
+          (fork_level false k at red x (grown query new pair l) r (grown_level k l a) b) in
+      let greater : Level (above red k) (fixed true at red x (grown query new pair r) l) =
+        fixed_level true at x (above red k) red (grown query new pair r) l
+          (fork_level true k at red x (grown query new pair r) l (grown_level k r b) a) in
+      subst (λ e. Level e (grown query new pair (node at red x l r))) (sym is)
+        (elim (query x.0) as (λ place. Level (above red k) (elim place [
+            | Less ↦ fixed false at red x (grown query new pair l) r
+            | Equal ↦ node at red (x.0, pair.1) l r
+            | Greater ↦ fixed true at red x (grown query new pair r) l
+          ])) [
+          | Less ↦ less
+          | Equal ↦ node_level k at red (x.0, pair.1) l r a b
+          | Greater ↦ greater
+        ])
+
+  pub grown_nearly : (t : Tree (K × V)) → Calm t
+      → Nearly (grown query new pair t) × (is_red t ≡ false → Calm (grown query new pair t))
+  grown_nearly leaf _ =
+      (record { left_calm = tt; right_calm = tt; one = λ _. inl refl }, λ _. (λ _. (refl, refl), tt, tt))
+  grown_nearly (node at true x l r) it =
+      let low = it.0 refl in
+      let less = nearly_fork false at x (grown query new pair l) r ((grown_nearly l it.1).1 low.0) it.2 low.1 in
+      let greater = nearly_fork true at x (grown query new pair r) l ((grown_nearly r it.2).1 low.1) it.1 low.0 in
+      (elim (query x.0) as (λ place. Nearly (elim place [
+          | Less ↦ fixed false at true x (grown query new pair l) r
+          | Equal ↦ node at true (x.0, pair.1) l r
+          | Greater ↦ fixed true at true x (grown query new pair r) l
+        ])) [
+        | Less ↦ less
+        | Equal ↦ record { left_calm = it.1; right_calm = it.2; one = λ _. inl low.0 }
+        | Greater ↦ greater
+      ], λ never. absurd (grind only never))
+  grown_nearly (node at false x l r) it =
+      let less = fixed_calm false at x (grown query new pair l) r (grown_nearly l it.1).0 it.2 in
+      let greater = fixed_calm true at x (grown query new pair r) l (grown_nearly r it.2).0 it.1 in
+      let all : Calm (grown query new pair (node at false x l r)) =
+        elim (query x.0) as (λ place. Calm (elim place [
+            | Less ↦ fixed false at false x (grown query new pair l) r
+            | Equal ↦ node at false (x.0, pair.1) l r
+            | Greater ↦ fixed true at false x (grown query new pair r) l
+          ])) [
+          | Less ↦ less
+          | Equal ↦ it
+          | Greater ↦ greater
+        ] in
+      (calm_nearly (grown query new pair (node at false x l r)) all, λ _. all)
+
+-- ---- After a removal
+
+mod _ {A : Type 0} where
+  -- What is left has the levels, or one less if it is short. A black root stays black.
+  pub record Lowered (h : ℕ) (was_red : Bool) (part : Tree A × Bool) : Type 0 where
+    pub calm : Calm part.0
+    pub level : (k : ℕ) × (h ≡ above (not part.1) k) × Level k part.0
+    pub black : was_red ≡ false → is_red part.0 ≡ false
+    pub short_black : part.1 ≡ true → is_red part.0 ≡ false
+
+  long_level : {h : ℕ} {t : Tree A} → Level h t → (k : ℕ) × (h ≡ above true k) × Level k t
+  long_level {h} it = (h, refl, it)
+
+  mod _ (side : Bool) (at : ℕ) (red : Bool) (x : A) (k b : ℕ) (y : A) where
+    abbrev Low : Tree A × Bool → Type 0
+    Low part = Lowered (above red (suc k)) red part
+
+    leaned_flat : (s inner outer : Tree A) → Calm s → Calm inner → Calm outer
+        → is_red s ≡ false → is_red inner ≡ false → is_red outer ≡ false
+        → Level k s → Level k inner → Level k outer
+        → Low (fork side at false x s (fork side b true y inner outer), not red)
+    leaned_flat s inner outer cs ci co _ bi bo ls li lo = record {
+      calm = black_calm side at x s (fork side b true y inner outer) cs
+          (fork_calm side b true y inner outer (λ _. (bi, bo)) ci co);
+      level = (suc k, twice red,
+        fork_level side k at false x s (fork side b true y inner outer) ls (fork_level side k b true y inner outer li lo));
+      black = λ _. red_fork side at false x s (fork side b true y inner outer);
+      short_black = λ _. red_fork side at false x s (fork side b true y inner outer);
+    }
+      where
+        twice : (red : Bool) → above red (suc k) ≡ above (not (not red)) (suc k)
+        twice true = refl
+        twice false = refl
+
+    -- The new root `c` has two black children, and the old colour.
+    recolored : (c : ℕ) (z : A) (one other : Tree A) → Calm one → Calm other
+        → is_red one ≡ false → is_red other ≡ false
+        → Level (suc k) one → Level (suc k) other
+        → Low (fork side c red z one other, false)
+    recolored c z one other c1 c2 b1 b2 l1 l2 = record {
+      calm = fork_calm side c red z one other (λ _. (b1, b2)) c1 c2;
+      level = long_level (fork_level side (suc k) c red z one other l1 l2);
+      black = λ is. red_fork side c red z one other ∙ is;
+      short_black = λ never. absurd (grind only never);
+    }
+
+    leaned_in_low : (s inner outer : Tree A) → Calm s → Calm inner → Calm outer
+        → is_red s ≡ false → is_red outer ≡ false
+        → Level k s → Level k inner → Level k outer
+        → Low (leaned_in side at red x s b y inner outer)
+    leaned_in_low s leaf outer cs ci co bs bo ls li lo = leaned_flat s leaf outer cs ci co bs refl bo ls li lo
+    leaned_in_low s (node c false z l r) outer cs ci co bs bo ls li lo =
+        leaned_flat s (node c false z l r) outer cs ci co bs refl bo ls li lo
+    leaned_in_low s (node c true z l r) outer cs ci co bs bo ls li lo =
+        let inner = node c true z l r in
+        let whole = as_fork side c true z l r in
+        let (low, cm, cn) = calm_fork side c true z (near side inner) (far side inner) (subst Calm whole ci) in
+        let (j, is, lm, ln) = level_fork side k c true z (near side inner) (far side inner) (subst (Level k) whole li) in
+        recolored c z (fork side at false x s (near side inner)) (fork side b false y (far side inner) outer)
+          (black_calm side at x s (near side inner) cs cm) (black_calm side b y (far side inner) outer cn co)
+          (red_fork side at false x s (near side inner)) (red_fork side b false y (far side inner) outer)
+          (fork_level side k at false x s (near side inner) ls (subst (λ e. Level e (near side inner)) (sym is) lm))
+          (fork_level side k b false y (far side inner) outer (subst (λ e. Level e (far side inner)) (sym is) ln) lo)
+
+    leaned_other_low : (s inner outer : Tree A) → Calm s → Calm inner → Calm outer
+        → is_red s ≡ false
+        → Level k s → Level k inner → Level k outer
+        → Low (cond (is_red outer) (fork side b red y (fork side at false x s inner) (blackened outer), false)
+            (leaned_in side at red x s b y inner outer))
+    leaned_other_low s inner leaf cs ci co bs ls li lo = leaned_in_low s inner leaf cs ci co bs refl ls li lo
+    leaned_other_low s inner (node o false w l r) cs ci co bs ls li lo =
+        leaned_in_low s inner (node o false w l r) cs ci co bs refl ls li lo
+    leaned_other_low s inner (node o true w l r) cs ci co bs ls li lo =
+        recolored b y (fork side at false x s inner) (node o false w l r) (black_calm side at x s inner cs ci)
+          (blackened_calm (node o true w l r) co) (red_fork side at false x s inner) refl
+          (fork_level side k at false x s inner ls li) lo
+
+  mod _ (side : Bool) (at : ℕ) (x : A) (k : ℕ) where
+    leaned_black_low : (red : Bool) (s other : Tree A) → Calm s → Calm other
+        → is_red s ≡ false → is_red other ≡ false
+        → Level k s → Level (suc k) other
+        → Lowered (above red (suc k)) red (leaned_black side at red x s other)
+    leaned_black_low red s leaf _ _ _ _ _ none = absurd (omega only none)
+    leaned_black_low red s (node b true y l r) _ _ _ black _ _ = absurd (grind only black)
+    leaned_black_low red s (node b false y l r) cs co bs _ ls lo =
+        let other = node b false y l r in
+        let whole = as_fork side b false y l r in
+        let (_, ci, cu) = calm_fork side b false y (near side other) (far side other) (subst Calm whole co) in
+        let (j, is, li, lu) =
+          level_fork side (suc k) b false y (near side other) (far side other) (subst (Level (suc k)) whole lo) in
+        let same_k : j ≡ k = omega only is in
+        leaned_other_low side at red x k b y s (near side other) (far side other) cs ci cu bs ls
+          (subst (λ e. Level e (near side other)) same_k li) (subst (λ e. Level e (far side other)) same_k lu)
+
+    -- Below a red node, the repair ends.
+    leaned_black_long : (s other : Tree A) → (leaned_black side at true x s other).1 ≡ false
+    leaned_black_long s leaf = refl
+    leaned_black_long s (node b color y l r) =
+        let other = node b color y l r in by_outer (is_red (far side other)) (near side other)
+      where
+        by_outer : (p : Bool) (inner : Tree A)
+            → (cond p (fork side b true y (fork side at false x s inner) (blackened (far side (node b color y l r))), false)
+                (leaned_in side at true x s b y inner (far side (node b color y l r)))).1 ≡ false
+        by_outer true _ = refl
+        by_outer false leaf = refl
+        by_outer false (node _ false _ _ _) = refl
+        by_outer false (node _ true _ _ _) = refl
+
+    leaned_low : (red : Bool) (s other : Tree A) → Calm s → Calm other
+        → is_red s ≡ false → (red ≡ true → is_red other ≡ false)
+        → Level k s → Level (suc k) other
+        → Lowered (above red (suc k)) red (leaned side at red x s other)
+    leaned_low red s leaf _ _ _ _ _ none = absurd (omega only none)
+    leaned_low red s (node b false y l r) cs co bs _ ls lo =
+        leaned_black_low red s (node b false y l r) cs co bs refl ls lo
+    leaned_low true s (node b true y l r) _ _ _ black _ _ = absurd (let no = black refl in grind only no)
+    leaned_low false s (node b true y l r) cs co bs _ ls lo =
+        let other = node b true y l r in
+        let whole = as_fork side b true y l r in
+        let (low, ci, cu) = calm_fork side b true y (near side other) (far side other) (subst Calm whole co) in
+        let (j, is, li, lu) =
+          level_fork side (suc k) b true y (near side other) (far side other) (subst (Level (suc k)) whole lo) in
+        let inner = leaned_black_low true s (near side other) cs ci bs (low refl).0 ls
+              (subst (λ e. Level e (near side other)) (sym is) li) in
+        let long = leaned_black_long s (near side other) in
+        let (m, same_m, level_in) = inner.level in
+        let to_k : m ≡ suc k = sym (same_m ∙ ap (λ e. above (not e) m) long) in
+        let t = (leaned_black side at true x s (near side other)).0 in
+        record {
+          calm = black_calm side b y t (far side other) inner.calm cu;
+          level = (suc (suc k), ap (λ e. above (not e) (suc (suc k))) (sym long),
+            fork_level side (suc k) b false y t (far side other) (subst (λ e. Level e t) to_k level_in)
+              (subst (λ e. Level e (far side other)) (sym is) lu));
+          black = λ _. red_fork side b false y t (far side other);
+          short_black = λ _. red_fork side b false y t (far side other);
+        }
+
+  pub joined_low : (side : Bool) (at : ℕ) (red : Bool) (x : A) (k : ℕ) (n f : Tree A) (part : Tree A × Bool)
+      → Lowered k (is_red n) part
+      → Calm f → Level k f → BlackBelow red n f
+      → Lowered (above red k) red (joined side at red x part f)
+  joined_low side at red x k n f (t, false) low cf lf below =
+      let (j, is, lt) = low.level in
+      record {
+        calm = fork_calm side at red x t f (λ e. (low.black (below e).0, (below e).1)) low.calm cf;
+        level = long_level (fork_level side k at red x t f (subst (λ e. Level e t) (sym is) lt) lf);
+        black = λ e. red_fork side at red x t f ∙ e;
+        short_black = λ never. absurd (grind only never);
+      }
+  joined_low side at red x k n f (t, true) low cf lf below =
+      let (j, is, lt) = low.level in
+      subst (λ e. Lowered (above red e) red (leaned side at red x t f)) (sym is)
+        (leaned_low side at x j red t f low.calm cf (low.short_black refl) (λ e. (below e).1) lt
+          (subst (λ e. Level e f) is lf))
+
+  pub spliced_low : (red : Bool) (k : ℕ) (c : Tree A) → Calm c → Level k c → (red ≡ true → is_red c ≡ false)
+      → Lowered (above red k) red (spliced red c)
+  spliced_low true k c cc lc black = record {
+    calm = cc;
+    level = (k, refl, lc);
+    black = λ never. absurd (grind only never);
+    short_black = λ never. absurd (grind only never);
+  }
+  spliced_low false k leaf cc lc _ = record {
+    calm = cc;
+    level = (k, refl, lc);
+    black = λ _. refl;
+    short_black = λ _. refl;
+  }
+  spliced_low false k (node c false z l r) cc lc _ = record {
+    calm = cc;
+    level = (k, refl, lc);
+    black = λ _. refl;
+    short_black = λ _. refl;
+  }
+  spliced_low false k (node c true z l r) cc lc _ = record {
+    calm = blackened_calm (node c true z l r) cc;
+    level = (suc k, refl, lc);
+    black = λ _. refl;
+    short_black = λ _. refl;
+  }
+
+  pub without_end_low : (side : Bool) (h : ℕ) (t : Tree A) → Calm t → Level h t → Lowered h (is_red t) (without_end side t)
+  without_end_low _ h leaf c it = record {
+    calm = c;
+    level = (h, refl, it);
+    black = λ _. refl;
+    short_black = λ _. refl;
+  }
+  without_end_low false h (node at red x leaf r) c it =
+      let (k, is, _, b) = level_node h at red x leaf r it in
+      subst (λ e. Lowered e red (spliced red r)) (sym is) (spliced_low red k r c.2 b λ e. (c.0 e).1)
+  without_end_low false h (node at red x (node b color y l m) r) c it =
+      let n = node b color y l m in
+      let (k, is, near_level, far_level) = level_node h at red x n r it in
+      subst (λ e. Lowered e red (without_end false (node at red x n r))) (sym is)
+        (joined_low false at red x k n r (without_end false n) (without_end_low false k (node b color y l m) c.1 near_level) c.2 far_level c.0)
+  without_end_low true h (node at red x l leaf) c it =
+      let (k, is, a, _) = level_node h at red x l leaf it in
+      subst (λ e. Lowered e red (spliced red l)) (sym is) (spliced_low red k l c.1 a λ e. (c.0 e).0)
+  without_end_low true h (node at red x l (node b color y m r)) c it =
+      let n = node b color y m r in
+      let (k, is, far_level, near_level) = level_node h at red x l n it in
+      subst (λ e. Lowered e red (without_end true (node at red x l n))) (sym is)
+        (joined_low true at red x k n l (without_end true n) (without_end_low true k (node b color y m r) c.2 near_level) c.1 far_level
+          λ e. ((c.0 e).1, (c.0 e).0))
+
+  pub unhooked_low : (none h at : ℕ) (red : Bool) (x : A) (l r : Tree A)
+      → Calm (node at red x l r) → Level h (node at red x l r)
+      → Lowered h red (unhooked none red x l r)
+  unhooked_low _ h at red x leaf r c it =
+      let (k, is, _, b) = level_node h at red x leaf r it in
+      subst (λ e. Lowered e red (spliced red r)) (sym is) (spliced_low red k r c.2 b λ e. (c.0 e).1)
+  unhooked_low _ h at red x (node a red_a x_a l m) leaf c it =
+      let n = node a red_a x_a l m in
+      let (k, is, a, _) = level_node h at red x n leaf it in
+      subst (λ e. Lowered e red (spliced red n)) (sym is) (spliced_low red k n c.1 a λ e. (c.0 e).0)
+  unhooked_low none h at red x (node a red_a x_a l m) (node b red_b x_b s r) c it =
+      let n = node a red_a x_a l m in
+      let right = node b red_b x_b s r in
+      let (k, is, far_level, near_level) = level_node h at red x n right it in
+      subst (λ e. Lowered e red (unhooked none red x n right)) (sym is)
+        (joined_low true (end_place none false right) red (end_item x false right) k right n (without_end false right)
+          (without_end_low false k right c.2 near_level) c.1 far_level λ e. ((c.0 e).1, (c.0 e).0))
+
+pub cut_low : {K V : Type 0} (none : ℕ) (query : K → Ordering) (h : ℕ) (t : Tree (K × V)) → Calm t → Level h t
+    → Lowered h (is_red t) (cut none query t)
+cut_low none query h leaf c it = record {
+  calm = c;
+  level = (h, refl, it);
+  black = λ _. refl;
+  short_black = λ _. refl;
+}
+cut_low none query h (node at red x l r) c it =
+    let (k, is, a, b) = level_node h at red x l r it in
+    let less : Lowered h red (joined false at red x (cut none query l) r) =
+      subst (λ e. Lowered e red (joined false at red x (cut none query l) r)) (sym is)
+        (joined_low false at red x k l r (cut none query l) (cut_low none query k l c.1 a) c.2 b c.0) in
+    let greater : Lowered h red (joined true at red x (cut none query r) l) =
+      subst (λ e. Lowered e red (joined true at red x (cut none query r) l)) (sym is)
+        (joined_low true at red x k r l (cut none query r) (cut_low none query k r c.2 b) c.1 a
+          λ e. ((c.0 e).1, (c.0 e).0)) in
+    elim (query x.0) as (λ place. Lowered h red (elim place [
+        | Less ↦ joined false at red x (cut none query l) r
+        | Equal ↦ unhooked none red x l r
+        | Greater ↦ joined true at red x (cut none query r) l
+      ])) [
+      | Less ↦ less
+      | Equal ↦ unhooked_low none h at red x l r c it
+      | Greater ↦ greater
+    ]
+
+-- ---- The height
+
+pub max_least : (a b n : ℕ) → a ≤ n → b ≤ n → max a b ≤ n
+max_least zero b n _ at_most = at_most
+max_least (suc a) zero n at_most _ = at_most
+max_least (suc a) (suc b) zero at_most _ = absurd (omega only at_most)
+max_least (suc a) (suc b) (suc n) one other =
+    let rest = max_least a b n (omega only one) (omega only other) in omega only rest
+
+mod _ {A : Type 0} where
+  -- Twice the number of black nodes on a path, and one more below a red root.
+  pub height_below : (h : ℕ) (t : Tree A) → Calm t → Level h t → height t ≤ h + h + cond (is_red t) 1 0
+  height_below h leaf _ _ = omega
+  height_below h (node at true x l r) c it =
+      let one = height_below h l c.1 it.0 in
+      let other = height_below h r c.2 it.1 in
+      let black_l = ap (λ e. h + h + cond e 1 0) (c.0 refl).0 in
+      let black_r = ap (λ e. h + h + cond e 1 0) (c.0 refl).1 in
+      let both = max_least (height l) (height r) (h + h) (omega only (one, black_l)) (omega only (other, black_r)) in
+      omega only both
+  height_below zero (node at false x l r) c it = absurd it
+  height_below (suc h) (node at false x l r) c it =
+      let one = height_below h l c.1 it.0 in
+      let other = height_below h r c.2 it.1 in
+      let small_l = small (is_red l) in
+      let small_r = small (is_red r) in
+      let both = max_least (height l) (height r) (suc (h + h)) (omega only (one, small_l)) (omega only (other, small_r)) in
+      omega only both
+    where
+      small : (b : Bool) → cond b 1 0 ≤ 1
+      small true = omega
+      small false = omega
+
+  -- A tree with that many black nodes on each path has at least so many nodes.
+  pub nodes_above : (h : ℕ) (t : Tree A) → Level h t → 2 ^ h ≤ length (cells t) + 1
+  nodes_above h leaf it = subst (λ e. 2 ^ e ≤ 1) (sym it) (omega)
+  nodes_above h (node at true x l r) it =
+      let one = nodes_above h l it.0 in
+      let sizes = length-append (cells l) ((at, x) ∷ cells r) in
+      omega only (one, sizes)
+  nodes_above zero (node at false x l r) it = absurd it
+  nodes_above (suc h) (node at false x l r) it =
+      let one = nodes_above h l it.0 in
+      let other = nodes_above h r it.1 in
+      let sizes = length-append (cells l) ((at, x) ∷ cells r) in
+      let twice : 2 ^ suc h ≡ 2 ^ h + 2 ^ h = omega in
+      omega only (one, other, sizes, twice)
+
+  -- So the height of a red-black tree is at most twice the logarithm of one more than its size.
+  pub height_bound : (t : Tree A) → RedBlack t → 2 ^ height t ≤ (length (cells t) + 1) * (length (cells t) + 1)
+  height_bound t it =
+      let (h, level) = it.level in
+      let low = height_below h t it.calm level in
+      let black = ap (λ e. h + h + cond e 1 0) it.black_root in
+      let most : height t ≤ h + h = omega only (low, black) in
+      let nodes = nodes_above h t level in
+      let square : 2 ^ (h + h) ≡ 2 ^ h * 2 ^ h = pow-add 2 h h in
+      le_trans (two-pow-le-two-pow (height t) (h + h) most)
+        (subst (λ e. e ≤ (length (cells t) + 1) * (length (cells t) + 1)) (sym square) (mul-le-mul nodes nodes))

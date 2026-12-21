@@ -1,0 +1,96 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lists that are mapped, and the links and items of nodes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use [], List, None, Option, Some, length, refl, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, get_or, set
+from std.List use map
+from std.Path use ap, ◌∙◌
+from Rattle.rbtree.types use nodes-Link, nodes-Node
+from Rattle.rbtree.specs.Links use depth, depth_from, item_of, items, link_at, link_of, links, nowhere, same
+
+mod _ {A B : Type 0} (f : A → B) where
+  abbrev pub mapped : Option A → Option B
+  mapped None = None
+  mapped (Some x) = Some (f x)
+
+  pub at_map : (list : List A) (i : ℕ) → get_elem? (map f list) i ≡ mapped (get_elem? list i)
+  at_map [] _ = refl
+  at_map (_ ∷ _) zero = refl
+  at_map (_ ∷ rest) (suc i) = at_map rest i
+
+  pub map_set : (list : List A) (i : ℕ) (x : A) → map f (set list i x) ≡ set (map f list) i (f x)
+  map_set [] _ _ = refl
+  map_set (_ ∷ _) zero _ = refl
+  map_set (y ∷ rest) (suc i) x = ap (λ it. f y ∷ it) (map_set rest i x)
+
+  pub map_append : (one other : List A) → map f (one ++ other) ≡ map f one ++ map f other
+  map_append [] _ = refl
+  map_append (x ∷ rest) other = ap (λ it. f x ∷ it) (map_append rest other)
+
+  pub map_take : (n : ℕ) (list : List A) → map f (take n list) ≡ take n (map f list)
+  map_take zero _ = refl
+  map_take (suc _) [] = refl
+  map_take (suc n) (x ∷ rest) = ap (λ it. f x ∷ it) (map_take n rest)
+
+  pub length_map : (list : List A) → length (map f list) ≡ length list
+  length_map [] = refl
+  length_map (_ ∷ rest) = ap suc (length_map rest)
+
+mod _ {A : Type 0} where
+  pub set_itself : (list : List A) (i : ℕ) {x : A} → get_elem? list i ≡ Some x → set list i x ≡ list
+  set_itself [] _ _ = refl
+  set_itself (_ ∷ rest) zero is = grind only is
+  set_itself (y ∷ rest) (suc i) is = ap (λ it. y ∷ it) (set_itself rest i is)
+
+  pub or_here : (list : List A) (i : ℕ) (other : A) {x : A} → get_elem? list i ≡ Some x → get_or list i other ≡ x
+  or_here [] _ _ is = absurd (grind only is)
+  or_here (_ ∷ _) zero _ is = grind only is
+  or_here (_ ∷ rest) (suc i) other is = or_here rest i other is
+
+  pub or_away : (list : List A) (i : ℕ) (other : A) → get_elem? list i ≡ None → get_or list i other ≡ other
+  or_away [] _ _ _ = refl
+  or_away (_ ∷ _) zero _ is = absurd (grind only is)
+  or_away (_ ∷ rest) (suc i) other is = or_away rest i other is
+
+  pub set_away : (list : List A) (i : ℕ) (x : A) → (i < length list → ⊥) → set list i x ≡ list
+  set_away [] _ _ _ = refl
+  set_away (_ ∷ _) zero _ past = absurd (past omega)
+  set_away (y ∷ rest) (suc i) x past = ap (λ it. y ∷ it) (set_away rest i x λ below. past (omega only below))
+
+  -- What isn't there is still not there.
+  pub away_after : (list : List A) (i k : ℕ) (x : A) → get_elem? list k ≡ None → get_elem? (set list i x) k ≡ None
+  away_after [] _ _ _ _ = refl
+  away_after (_ ∷ _) _ zero _ is = absurd (grind only is)
+  away_after (_ ∷ _) zero (suc _) _ is = is
+  away_after (_ ∷ rest) (suc i) (suc k) x is = away_after rest i k x is
+
+mod _ {K V : Type 0} where
+  pub link_here : (nodes : List (nodes-Node K V)) (at : ℕ) {it : nodes-Node K V}
+      → get_elem? nodes at ≡ Some it
+      → link_at (links nodes) at ≡ it.link
+  link_here nodes at is = or_here (links nodes) at nowhere (at_map link_of nodes at ∙ ap (mapped link_of) is)
+
+  pub link_away : (nodes : List (nodes-Node K V)) (at : ℕ)
+      → get_elem? nodes at ≡ None
+      → link_at (links nodes) at ≡ nowhere
+  link_away nodes at is = or_away (links nodes) at nowhere (at_map link_of nodes at ∙ ap (mapped link_of) is)
+
+  pub put_items : (nodes : List (nodes-Node K V)) (at : ℕ) (link : nodes-Link) {it : nodes-Node K V}
+      → get_elem? nodes at ≡ Some it
+      → items (set nodes at (record { key = it.key; value = it.value; link = link })) ≡ items nodes
+  put_items nodes at link {it} is =
+      map_set item_of nodes at (record { key = it.key; value = it.value; link = link })
+      ∙ set_itself (items nodes) at (at_map item_of nodes at ∙ ap (mapped item_of) is)
+
+-- A size reads only the links, which hold no `&mut`.
+pub same_links : {M K V L W : Type 0} (f : M → nodes-Node K V) (g : M → nodes-Node L W) → ((m : M) → link_of (f m) ≡ link_of (g m))
+    → (all : List M) → links (map f all) ≡ links (map g all)
+same_links _ _ _ [] = refl
+same_links f g same (first ∷ rest) = ap (λ it. it ∷ links (map f rest)) (same first) ∙ ap (λ it. link_of (g first) ∷ it) (same_links f g same rest)
+
+pub same_depth : {M K V L W : Type 0} (f : M → nodes-Node K V) (g : M → nodes-Node L W) → ((m : M) → link_of (f m) ≡ link_of (g m))
+    → (all : List M) (at : ℕ) → depth (map f all) at ≡ depth (map g all) at
+same_depth f g same all at = ap (λ it. depth_from (length it) it at) (same_links f g same all)

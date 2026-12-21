@@ -1,0 +1,824 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for walks and iterators.
+
+from RattleGenerated.Prelude use [], ◌∷◌
+from RattleGenerated.Prelude use ThisTarget
+mod Iterating ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    [], Bool, List, None, Option, Some, cond, false, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌,
+    ◌≢◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering
+from native.List use get_elem?, get_elem?-eq-none
+from std.List use append-nil, map
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link, nodes-Node
+from Rattle.rbtree.specs.Links use Linked, depth, far_of, item_of, items, link_of, links, near_of, pairs, root_of
+from Rattle.rbtree.specs.Trees use Tree, end_place, far, height, leaf, near, node
+from Rattle.core.specs.Sequences.Slice.Bound use Bound, read
+from RattleOwnership.Model use number, number_of, unlisted
+from Rattle.rbtree.contracts use nodes-Node-source
+from Rattle.rbtree.specs.Walks use
+    AllStand, Stands, Walks, ahead, between, in_range, kept, lay, pairs_at, part_at, places_at, places_between,
+    reached, reaches, times
+from Rattle.rbtree.specs use Ascending, Each, Sound, first, last, pair_seen, without_last
+use Rattle.rbtree.crate.needs as needs
+from Rattle.rbtree.crate.proofs.Closing use sound_height, sound_length, sound_once, sound_pairs
+from Rattle.rbtree.crate.proofs.Passing use
+    ahead_push, all_pop, all_push, as_snoc, back_steps, empty_walks, end_near, ended, ends_here, far_opens,
+    first_ahead, front_steps, lay_assoc, lay_none, middle, none_lay, nothing_between, opens, part_is, places_are,
+    some_or_none, spots, stands_of, times_spots, two_nones
+from Rattle.rbtree.crate.proofs.Reading use at_map, length_map, map_append, mapped, same_depth
+from Rattle.rbtree.crate.proofs.Shrinking use pair_at_end
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsLastBy, YieldsLastRef
+from Rattle.rbtree.specs use both_seen, last_or
+from Rattle.rbtree.crate.proofs.Walking use seen_leaf
+from Rattle.rbtree.crate.proofs.Seeking use
+    at_append, at_here, no_overlap, overlap, pairs_kept, reached_is, seek_no, seek_yes, spots_pairs, stands_within
+
+no_length : (xs : List ℕ) → length xs ≡ 0 → xs ≡ []
+no_length [] _ = refl
+no_length (_ ∷ _) is = absurd (grind only is)
+
+some_same : {A : Type 0} {x y : A} → Some x ≡ Some y → x ≡ y
+some_same is = grind only is
+
+-- The links of a node that is there.
+link_there : {K V : Type 0} (nodes : List (nodes-Node K V)) (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+    → get_elem? (links nodes) at ≡ Some it.link
+link_there nodes at there = at_map link_of nodes at ∙ ap (mapped link_of) there
+
+no_link : {K V : Type 0} (nodes : List (nodes-Node K V)) (at : ℕ) → get_elem? nodes at ≡ None → get_elem? (links nodes) at ≡ None
+no_link nodes at none = at_map link_of nodes at ∙ ap (mapped link_of) none
+
+-- ---- Going down one side
+
+pub walk-dive-loop-nodes-settled {𝓁} : needs.walk-dive-loop-nodes-settled-goal {𝓁}
+walk-dive-loop-nodes-settled g declarations ends m =
+    same_depth ((nodes-Node-source {𝓁} declarations g.K g.V).decode ends)
+      ((nodes-Node-source {𝓁} declarations g.K g.V).decode (λ _. number 0)) (λ _. refl) (unlisted m.nodes) (number_of m.at)
+
+pub walk-seek-loop-nodes-settled {𝓁} : needs.walk-seek-loop-nodes-settled-goal {𝓁}
+walk-seek-loop-nodes-settled g declarations ends m =
+    same_depth ((nodes-Node-source {𝓁} declarations g.K g.V).decode ends)
+      ((nodes-Node-source {𝓁} declarations g.K g.V).decode (λ _. number 0)) (λ _. refl) (unlisted m.nodes) (number_of m.at)
+
+pub walk-end_of-loop-nodes-settled {𝓁} : needs.walk-end_of-loop-nodes-settled-goal {𝓁}
+walk-end_of-loop-nodes-settled g declarations ends m =
+    same_depth ((nodes-Node-source {𝓁} declarations g.K g.V).decode ends)
+      ((nodes-Node-source {𝓁} declarations g.K g.V).decode (λ _. number 0)) (λ _. refl) (unlisted m.nodes) (number_of m.at)
+
+pub walk-dive-loop-nodes-preserved {𝓁} : needs.walk-dive-loop-nodes-preserved-goal {𝓁}
+walk-dive-loop-nodes-preserved g known =
+    let nodes = known.args.nodes.now in
+    let all = links nodes in
+    let at = known.loop-nodes.at in
+    let side = known.args.side in
+    let path = known.loop-nodes.path in
+    let (stands, others, so_far) = known.loop-nodes.invariant in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let link = link_there nodes at there in
+    let (below, _, parts) = opens all at stands link side in
+    let next = known.near-at.ensures.value in
+    let pushed = known.push.ensures.value in
+    (subst (Stands all) (sym next) below,
+      subst (AllStand all) (sym pushed) (all_push all path at others (at_bound all at link) stands),
+      ap (λ e. lay side (places_at all e) (ahead side all known.borrow-push.new)) next
+      ∙ ap (λ e. lay side (places_at all (near_of side known.in-Some.field-0.now.link)) (ahead side all e)) pushed
+      ∙ ap (lay side (places_at all (near_of side known.in-Some.field-0.now.link))) (ahead_push all side path at)
+      ∙ sym (lay_assoc side (places_at all (near_of side known.in-Some.field-0.now.link)) (part_at side all at) (ahead side all path))
+      ∙ ap (λ e. lay side e (ahead side all path)) (sym parts)
+      ∙ so_far)
+
+pub walk-dive-loop-nodes-smaller {𝓁} : needs.walk-dive-loop-nodes-smaller-goal {𝓁}
+walk-dive-loop-nodes-smaller g known =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let (_, less, _) = opens (links nodes) at known.loop-nodes.invariant.0 (link_there nodes at there) known.args.side in
+    subst (λ e. depth nodes e < depth nodes at) (sym known.near-at.ensures.value) less
+
+pub walk-dive-returns-clause-ahead {𝓁} : needs.walk-dive-returns-clause-ahead-goal {𝓁}
+walk-dive-returns-clause-ahead g known =
+    let nodes = known.args.nodes.now in
+    let all = links nodes in
+    let at = known.loop-nodes.at in
+    let side = known.args.side in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get.ensures.value, known.in-None.is)) in
+    ap (ahead side all) known.end-path
+    ∙ sym (none_lay side (ahead side all known.loop-nodes.path))
+    ∙ ap (λ e. lay side e (ahead side all known.loop-nodes.path)) (sym (ends_here all at (no_link nodes at none)))
+    ∙ known.loop-nodes.invariant.2
+
+-- ---- One step of a walk
+
+mod _ {K V : Type 0} (nodes : List (nodes-Node K V)) (path rest : List ℕ) (at : ℕ) (got : Option ℕ)
+    (stands : AllStand (links nodes) path) (last_is : got ≡ get_elem? path (length path - 1))
+    (rest_is : rest ≡ take (length path - 1) path) (is : got ≡ Some at) where
+  popped : path ≡ rest ++ [ at ]
+  popped = as_snoc path (sym last_is ∙ is) ∙ ap (λ e. e ++ [ at ]) (sym rest_is)
+
+  popped_parts : AllStand (links nodes) rest × (at < length (links nodes)) × Stands (links nodes) at
+  popped_parts = all_pop (links nodes) rest at (subst (AllStand (links nodes)) popped stands)
+
+pub walk-step-in_bounds-nodes {𝓁} : needs.walk-step-in_bounds-nodes-goal {𝓁}
+walk-step-in_bounds-nodes g known =
+    let nodes = known.args.nodes.now in
+    let pop = known.pop-at.ensures in
+    let below = (popped_parts nodes known.args.path.old known.borrow-pop.new known.in_ok-at.field-0 known.pop-at.result known.requires
+          pop.last pop.rest known.in_ok-at.is).1 in
+    let long = length_map link_of nodes in omega only (below, long)
+
+pub walk-step-dive-requires-clause-at {𝓁} : needs.walk-step-dive-requires-clause-at-goal {𝓁}
+walk-step-dive-requires-clause-at g known =
+    let nodes = known.args.nodes.now in
+    let pop = known.pop-at.ensures in
+    let at = known.in_ok-at.field-0 in
+    let stands = (popped_parts nodes known.args.path.old known.borrow-pop.new at known.pop-at.result known.requires
+          pop.last pop.rest known.in_ok-at.is).2 in
+    subst (Stands (links nodes)) (sym known.far-next.ensures.value)
+      (far_opens (links nodes) at stands (link_there nodes at known.element-nodes.is) known.args.side).0
+
+pub walk-step-dive-requires-clause-path {𝓁} : needs.walk-step-dive-requires-clause-path-goal {𝓁}
+walk-step-dive-requires-clause-path g known =
+    let pop = known.pop-at.ensures in
+    (popped_parts known.args.nodes.now known.args.path.old known.borrow-pop.new known.in_ok-at.field-0 known.pop-at.result known.requires
+      pop.last pop.rest known.in_ok-at.is).0
+
+pub walk-step-returns-clause-gives {𝓁} : needs.walk-step-returns-clause-gives-goal {𝓁}
+walk-step-returns-clause-gives g known =
+    let nodes = known.args.nodes.now in
+    let all = links nodes in
+    let side = known.args.side in
+    let pop = known.pop-at.ensures in
+    let at = known.in_ok-at.field-0 in
+    let rest = known.borrow-pop.new in
+    let path_is = popped nodes known.args.path.old rest at known.pop-at.result known.requires pop.last pop.rest known.in_ok-at.is in
+    let far = far_of side known.element-nodes.value.link in
+    (at_bound nodes at known.element-nodes.is,
+      ap (ahead side all) path_is
+      ∙ ahead_push all side rest at
+      ∙ ap (λ e. lay side e (ahead side all rest)) (part_is all at (link_there nodes at known.element-nodes.is) side)
+      ∙ lay_assoc side [ at ] (places_at all far) (ahead side all rest)
+      ∙ ap (λ e. lay side [ at ] (lay side (places_at all e) (ahead side all rest))) (sym known.far-next.ensures.value)
+      ∙ ap (lay side [ at ]) (sym known.dive.ensures.ahead))
+
+-- ---- To an end of the tree
+
+pub walk-end_of-loop-nodes-preserved {𝓁} : needs.walk-end_of-loop-nodes-preserved-goal {𝓁}
+walk-end_of-loop-nodes-preserved g known =
+    let nodes = known.args.nodes.now in
+    let all = links nodes in
+    let at = known.loop-nodes.at in
+    let side = known.args.side in
+    let (stands, holds) = known.loop-nodes.invariant in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let link = link_there nodes at there in
+    let next = known.near-at.ensures.value in
+    (subst (Stands all) (sym next) (opens all at stands link side).0,
+      λ t linked is.
+        let (s, on_s, starts, same_end) = holds t linked is in
+        by_tree s on_s starts same_end link next)
+  where
+    by_tree : {A : Type 0} {all : List nodes-Link} {at end next : ℕ} {side : Bool} {t : Tree A} {link : nodes-Link}
+        → (s : Tree A) → Linked all s → at ≡ root_of s → end_place NIL side t ≡ end_place end side s
+        → get_elem? all at ≡ Some link → next ≡ near_of side link
+        → (s : Tree A) × Linked all s × (next ≡ root_of s) × (end_place NIL side t ≡ end_place at side s)
+    by_tree {all = all} leaf ends starts _ link _ = absurd (grind only (sym ends ∙ ap (get_elem? all) (sym starts) ∙ link))
+    by_tree {all = all} {end = end} {side = false} (node b red x l r) it starts same_end link next =
+        (l, it.1, next ∙ ap (λ (e : nodes-Link). e.left) (some_same (sym link ∙ ap (get_elem? all) starts ∙ it.0)),
+          same_end ∙ end_near false end b red x l r ∙ ap (λ e. end_place e false l) (sym starts))
+    by_tree {all = all} {end = end} {side = true} (node b red x l r) it starts same_end link next =
+        (r, it.2, next ∙ ap (λ (e : nodes-Link). e.right) (some_same (sym link ∙ ap (get_elem? all) starts ∙ it.0)),
+          same_end ∙ end_near true end b red x l r ∙ ap (λ e. end_place e true r) (sym starts))
+
+pub walk-end_of-loop-nodes-smaller {𝓁} : needs.walk-end_of-loop-nodes-smaller-goal {𝓁}
+walk-end_of-loop-nodes-smaller g known =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let (_, less, _) = opens (links nodes) at known.loop-nodes.invariant.0 (link_there nodes at there) known.args.side in
+    subst (λ e. depth nodes e < depth nodes at) (sym known.near-at.ensures.value) less
+
+pub walk-end_of-returns {𝓁} : needs.walk-end_of-returns-goal {𝓁}
+walk-end_of-returns g known t linked is =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get.ensures.value, known.in-None.is)) in
+    let (s, on_s, starts, same_end) = known.loop-nodes.invariant.1 t linked is in
+    let empty = seen_leaf nodes at s on_s starts none in
+    sym (same_end ∙ ap (end_place known.loop-nodes.end known.args.side) empty)
+
+-- ---- The next place of one of two walks
+
+mod _ (all : List nodes-Link) (root : ℕ) where
+  -- One step from either side. `b` is where the other walk goes on.
+  steps_by : (side : Bool) (near far near' : List ℕ) (at : ℕ) → Walks all root (cond side far near) (cond side near far)
+      → ahead side all near ≡ lay side [ at ] (ahead side all near') → AllStand all near'
+      → (far0 : List ℕ) (b : ℕ) → far ≡ far0 ++ [ b ] → b < length all
+      → ((b ≡ at) → places_between all root (cond side far near) (cond side near far) ≡ [ at ])
+        × ((b ≢ at) → Walks all root (cond side far near') (cond side near' far)
+          × (places_between all root (cond side far near) (cond side near far)
+            ≡ lay side [ at ] (places_between all root (cond side far near') (cond side near' far))))
+  steps_by false near far near' at walks steps stands far0 b is below = front_steps all root near far near' at walks steps stands far0 b is below
+  steps_by true near far near' at walks steps stands far0 b is below = back_steps all root far near near' at walks steps stands far0 b is below
+
+  far_stands : (side : Bool) {near far : List ℕ} → Walks all root (cond side far near) (cond side near far) → AllStand all far
+  far_stands false walks = walks.back_stands
+  far_stands true walks = walks.front_stands
+
+  -- Both walks end together.
+  both_end : (front back : List ℕ) → Walks all root front back → (front ≡ [] → back ≡ []) × (back ≡ [] → front ≡ [])
+  both_end front back walks = elim walks.spans [
+    | inl none ↦ (λ _. none.1, λ _. none.0)
+    | inr (pre, rest, post, some, _, f, b) ↦
+      (λ is. absurd (some (two_nones rest post (sym f ∙ ap (ahead false all) is)).0),
+        λ is. absurd (some (two_nones pre rest (sym b ∙ ap (ahead true all) is)).1))
+  ]
+
+  far_ends : (side : Bool) {near far : List ℕ} → Walks all root (cond side far near) (cond side near far) → near ≡ [] → far ≡ []
+  far_ends false {near = near} {far = far} walks = (both_end near far walks).0
+  far_ends true {near = near} {far = far} walks = (both_end far near walks).1
+
+  near_ends : (side : Bool) {near far : List ℕ} → Walks all root (cond side far near) (cond side near far) → far ≡ [] → near ≡ []
+  near_ends false {near = near} {far = far} walks = (both_end near far walks).1
+  near_ends true {near = near} {far = far} walks = (both_end far near walks).0
+
+  -- Two walks that have ended.
+  no_walks : (side : Bool) {front back near far : List ℕ} → Walks all root front back → near ≡ [] → far ≡ []
+      → Walks all root (cond side far near) (cond side near far) × (places_between all root (cond side far near) (cond side near far) ≡ [])
+  no_walks side {near = near} {far = far} walks n f =
+      subst (λ e. Walks all root (cond side e near) (cond side near e) × (places_between all root (cond side e near) (cond side near e) ≡ [])) (sym f)
+        (subst (λ e. Walks all root (cond side [] e) (cond side e []) × (places_between all root (cond side [] e) (cond side e []) ≡ [])) (sym n)
+          (by_side side))
+    where
+      by_side : (side : Bool) → Walks all root (cond side [] []) (cond side [] [])
+          × (places_between all root (cond side [] []) (cond side [] []) ≡ [])
+      by_side false = (empty_walks all root walks.stands walks.once, nothing_between all root [])
+      by_side true = (empty_walks all root walks.stands walks.once, nothing_between all root [])
+
+mod _ {K V : Type 0} (nodes : List (nodes-Node K V)) where
+  -- The pairs at a place and those after it.
+  gives : (side : Bool) (at : ℕ) (rest : List ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+      → pairs_at nodes (lay side [ at ] rest) ≡ lay side [ item_of it ] (pairs_at nodes rest)
+  gives false at rest there = at_here nodes at rest there
+  gives true at rest there = at_append nodes rest [ at ] ∙ ap (λ e. pairs_at nodes rest ++ e) (at_here nodes at [] there)
+
+  abbrev Turned : (side : Bool) (near far near' far' : List ℕ) (got : Option ℕ) (root : ℕ) → Type 0
+  Turned side near far near' far' got root =
+      Walks (links nodes) root (cond side far' near') (cond side near' far')
+      × (elim got as (λ _. Type 0) [
+        | None ↦ (between nodes root (cond side far near) (cond side near far) ≡ [])
+            × (between nodes root (cond side far' near') (cond side near' far') ≡ [])
+        | Some at ↦ (it : nodes-Node K V) × (get_elem? nodes at ≡ Some it)
+            × (between nodes root (cond side far near) (cond side near far)
+              ≡ lay side [ item_of it ] (between nodes root (cond side far' near') (cond side near' far')))
+      ])
+
+  turned_none : (side : Bool) (near far near' far' : List ℕ) (root : ℕ) → near ≡ [] → near' ≡ [] → far' ≡ far
+      → Walks (links nodes) root (cond side far near) (cond side near far) → Turned side near far near' far' None root
+  turned_none side near far near' far' root is is' same_far walks =
+      let ends = far_ends (links nodes) root side {near = near} {far = far} walks is in
+      let (new, none) = no_walks (links nodes) root side {near = near'} {far = far'} walks is' (same_far ∙ ends) in
+      let (_, none_old) = no_walks (links nodes) root side {near = near} {far = far} walks is ends in
+      (new, (ap (pairs_at nodes) none_old, ap (pairs_at nodes) none))
+
+  turned_some : (side : Bool) (near far near' : List ℕ) (at : ℕ) (root : ℕ) → at < length nodes
+      → ahead side (links nodes) near ≡ lay side [ at ] (ahead side (links nodes) near') → AllStand (links nodes) near'
+      → Walks (links nodes) root (cond side far near) (cond side near far)
+      → (far0 : List ℕ) (b : ℕ) → far ≡ far0 ++ [ b ]
+      → ((b ≡ at) → (new_near new_far : List ℕ) → new_near ≡ [] → new_far ≡ [] → Turned side near far new_near new_far (Some at) root)
+        × ((b ≢ at) → Turned side near far near' far (Some at) root)
+  turned_some side near far near' at root below steps stands walks far0 b far_is =
+      let all = links nodes in
+      let there = has_some nodes at below in
+      let b_below = (all_pop all far0 b (subst (AllStand all) far_is (far_stands all root side {near = near} {far = far} walks))).1 in
+      let (met, going) = steps_by all root side near far near' at walks steps stands far0 b far_is b_below in
+      (λ same_place new_near new_far n f.
+          let (new, none) = no_walks all root side {near = new_near} {far = new_far} walks n f in
+          (new, (there.0, there.1,
+            ap (pairs_at nodes) (met same_place ∙ sym (lay_none side [ at ])) ∙ gives side at [] there.1
+            ∙ ap (λ e. lay side [ item_of there.0 ] (pairs_at nodes e)) (sym none))),
+        λ differs.
+          let (new, places) = going differs in
+          (new, (there.0, there.1,
+            ap (pairs_at nodes) places
+            ∙ gives side at (places_between all root (cond side far near') (cond side near' far)) there.1)))
+
+pub walk-turn-returns {𝓁} : needs.walk-turn-returns-goal {𝓁}
+walk-turn-returns g known root walks =
+    let nodes = known.args.nodes.now in
+    let side = known.args.side in
+    let near = known.args.near.old in
+    let far = known.args.far.old in
+    let near' = known.borrow-step.new in
+    let at = known.in_ok-at.field-0 in
+    let given_ = subst (λ e. elim e as (λ _. Type 0) [
+          | None ↦ (near ≡ []) × (near' ≡ [])
+          | Some at ↦ (at < length nodes) × (ahead side (links nodes) near ≡ lay side [ at ] (ahead side (links nodes) near'))
+        ]) known.in_ok-at.is known.step-at.ensures.gives in
+    let slice : known.deref.result.now ≡ far = known.deref.ensures.value in
+    elim known.after-match-last.branch [
+      | inl way ↦
+        let b = way.in-Some.field-0.now in
+        let last_ : get_elem? far (length far - 1) ≡ Some b =
+          subst (λ e. get_elem? e (length e - 1) ≡ Some b) slice (grind_qf only (known.last.ensures.value, way.in-Some.is)) in
+        let (met, going) = turned_some nodes side near far near' at root given_.0 given_.1 known.step-at.ensures.stands walks
+              (take (length far - 1) far) b (as_snoc far last_) in
+        elim way.if-end-at.branch [
+          | inl here ↦ met here.if-end-at.is known.args.near.new known.args.far.new here.clear.ensures.empties here.clear-then-end-at.ensures.empties
+          | inr here ↦
+            subst (λ e. Turned nodes side near far e known.args.far.new (Some at) root) (sym here.end-near)
+              (subst (λ e. Turned nodes side near far near' e (Some at) root) (sym here.end-far) (going here.if-end-at.is))
+        ]
+      | inr way ↦
+        let empty : length known.deref.result.now ≡ 0 = grind_qf only (known.last.ensures.value, way.in-None.is) in
+        let none = near_ends (links nodes) root side {near = near} {far = far} walks (no_length far (ap length (sym slice) ∙ empty)) in
+        absurd (never side (sym given_.1 ∙ ap (ahead side (links nodes)) none))
+    ]
+  where
+    never : (side : Bool) {at : ℕ} {rest : List ℕ} → lay side [ at ] rest ≡ [] → ⊥
+    never false is = grind only is
+    never true {at = at} {rest = rest} is = grind only ((two_nones rest [ at ] is).1)
+
+-- ---- Starting at one end of a range
+
+pub walk-seek-loop-nodes-init {𝓁} : needs.walk-seek-loop-nodes-init-goal {𝓁}
+walk-seek-loop-nodes-init g known =
+    let all = links known.args.nodes.now in
+    let side = known.args.side in
+    let empty = known.new-path.ensures.value in
+    (known.requires, subst (AllStand all) (sym empty) tt,
+      λ sorted. (sorted, ap (λ e. lay side (kept (reached g.K-Ord.cmp side (read known.args.end) known.args.nodes.now) (places_at all known.args.root)) (ahead side all e)) empty
+        ∙ lay_none side (kept (reached g.K-Ord.cmp side (read known.args.end) known.args.nodes.now) (places_at all known.args.root))))
+
+mod _ {K V : Type 0} (nodes : List (nodes-Node K V)) (cmp : K → K → Ordering) (order : IsTotalOrder cmp) (side : Bool) (end : Bound K)
+    (root : ℕ) where
+  abbrev Seeks : (path : List ℕ) (at : ℕ) → Type 0
+  Seeks path at =
+      let all = links nodes in
+      let test = reached cmp side end nodes in
+      Stands all at
+      × AllStand all path
+      × (Ascending cmp (pairs_at nodes (places_at all root))
+        → Ascending cmp (pairs_at nodes (places_at all at))
+          × (lay side (kept test (places_at all at)) (ahead side all path) ≡ kept test (places_at all root)))
+
+  within_nodes : (at : ℕ) → Stands (links nodes) at → Each (λ p. p < length nodes) (places_at (links nodes) at)
+  within_nodes at stands =
+      subst (λ n. Each (λ p. p < n) (places_at (links nodes) at)) (length_map link_of nodes) (stands_within (links nodes) at stands)
+
+  parts_of : (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it → Stands (links nodes) at
+      → places_at (links nodes) at
+        ≡ lay side (places_at (links nodes) (near_of side it.link)) (lay side [ at ] (places_at (links nodes) (far_of side it.link)))
+  parts_of at {it} there stands =
+      let link = link_there nodes at there in
+      (opens (links nodes) at stands link side).2
+      ∙ ap (lay side (places_at (links nodes) (near_of side it.link))) (part_is (links nodes) at link side)
+
+  goes_near : (path : List ℕ) (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+      → reaches cmp side end it.key ≡ true → Seeks path at → Seeks (path ++ [ at ]) (near_of side it.link)
+  goes_near path at {it} there passes (stands, others, so_far) =
+      let all = links nodes in
+      let test = reached cmp side end nodes in
+      let link = link_there nodes at there in
+      let near = places_at all (near_of side it.link) in
+      let far = places_at all (far_of side it.link) in
+      let whole = parts_of at there stands in
+      ((opens all at stands link side).0, all_push all path at others (at_bound all at link) stands,
+        λ sorted.
+          let (here, is) = so_far sorted in
+          let (low, keeps) = seek_yes nodes cmp order side end near far at there (subst (λ e. Ascending cmp (pairs_at nodes e)) whole here)
+                (subst (Each λ p. p < length nodes) whole (within_nodes at stands)) passes in
+          (low,
+            ap (lay side (kept test near)) (ahead_push all side path at)
+            ∙ sym (lay_assoc side (kept test near) (part_at side all at) (ahead side all path))
+            ∙ ap (λ e. lay side (lay side (kept test near) e) (ahead side all path)) (part_is all at link side)
+            ∙ ap (λ e. lay side e (ahead side all path)) (sym keeps ∙ ap (kept test) (sym whole))
+            ∙ is))
+
+  goes_far : (path : List ℕ) (at : ℕ) {it : nodes-Node K V} → get_elem? nodes at ≡ Some it
+      → reaches cmp side end it.key ≡ false → Seeks path at → Seeks path (far_of side it.link)
+  goes_far path at {it} there fails (stands, others, so_far) =
+      let all = links nodes in
+      let link = link_there nodes at there in
+      let near = places_at all (near_of side it.link) in
+      let far = places_at all (far_of side it.link) in
+      let whole = parts_of at there stands in
+      ((far_opens all at stands link side).0, others,
+        λ sorted.
+          let (here, is) = so_far sorted in
+          let (high, keeps) = seek_no nodes cmp order side end near far at there (subst (λ e. Ascending cmp (pairs_at nodes e)) whole here)
+                (subst (Each λ p. p < length nodes) whole (within_nodes at stands)) fails in
+          (high, ap (λ e. lay side e (ahead side all path)) (sym keeps ∙ ap (kept (reached cmp side end nodes)) (sym whole)) ∙ is))
+
+pub walk-seek-loop-nodes-preserved {𝓁} : needs.walk-seek-loop-nodes-preserved-goal {𝓁}
+walk-seek-loop-nodes-preserved g known =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let path = known.loop-nodes.path in
+    let side = known.args.side in
+    let end = read known.args.end in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let tested = known.reaches.ensures.value in
+    elim known.if-reaches.branch [
+      | inl way ↦
+        subst (λ e. Seeks nodes g.K-Ord.cmp g.K-Ord.total side end known.args.root e known.if-reaches.at) (sym (way.path-is ∙ way.push.ensures.value))
+          (subst (Seeks nodes g.K-Ord.cmp g.K-Ord.total side end known.args.root (path ++ [ at ])) (sym (way.at-is ∙ way.near-at.ensures.value))
+            (goes_near nodes g.K-Ord.cmp g.K-Ord.total side end known.args.root path at there (sym tested ∙ way.if-reaches.is) known.loop-nodes.invariant))
+      | inr way ↦
+        subst (λ e. Seeks nodes g.K-Ord.cmp g.K-Ord.total side end known.args.root e known.if-reaches.at) (sym way.path-is)
+          (subst (Seeks nodes g.K-Ord.cmp g.K-Ord.total side end known.args.root path) (sym (way.at-is ∙ way.far-at.ensures.value))
+            (goes_far nodes g.K-Ord.cmp g.K-Ord.total side end known.args.root path at there (sym tested ∙ way.if-reaches.is) known.loop-nodes.invariant))
+    ]
+
+pub walk-seek-loop-nodes-smaller {𝓁} : needs.walk-seek-loop-nodes-smaller-goal {𝓁}
+walk-seek-loop-nodes-smaller g known =
+    let nodes = known.args.nodes.now in
+    let at = known.loop-nodes.at in
+    let there : get_elem? nodes at ≡ Some known.in-Some.field-0.now = grind_qf only (known.get.ensures.value, known.in-Some.is) in
+    let link = link_there nodes at there in
+    let stands = known.loop-nodes.invariant.0 in
+    elim known.if-reaches.branch [
+      | inl way ↦ subst (λ e. depth nodes e < depth nodes at) (sym (way.at-is ∙ way.near-at.ensures.value)) (opens (links nodes) at stands link known.args.side).1
+      | inr way ↦ subst (λ e. depth nodes e < depth nodes at) (sym (way.at-is ∙ way.far-at.ensures.value)) (far_opens (links nodes) at stands link known.args.side).1
+    ]
+
+pub walk-seek-returns-clause-ahead {𝓁} : needs.walk-seek-returns-clause-ahead-goal {𝓁}
+walk-seek-returns-clause-ahead g known sorted =
+    let nodes = known.args.nodes.now in
+    let all = links nodes in
+    let at = known.loop-nodes.at in
+    let side = known.args.side in
+    let test = reached g.K-Ord.cmp side (read known.args.end) nodes in
+    let none : get_elem? nodes at ≡ None = get_elem?-eq-none nodes (grind only (known.get.ensures.value, known.in-None.is)) in
+    sym (none_lay side (ahead side all known.loop-nodes.path))
+    ∙ ap (λ e. lay side (kept test e) (ahead side all known.loop-nodes.path)) (sym (ends_here all at (no_link nodes at none)))
+    ∙ (known.loop-nodes.invariant.2 sorted).1
+
+-- ---- Both ends
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (nodes : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root) where
+  low : height it.tree ≤ length (links nodes)
+  low = let a = sound_height cmp nodes root it in let long = length_map link_of nodes in omega only (a, long)
+
+  root_stands : Stands (links nodes) root
+  root_stands = stands_of (links nodes) it.tree it.linked low root it.starts
+
+  whole_places : places_at (links nodes) root ≡ spots it.tree
+  whole_places = ap (places_at (links nodes)) it.starts ∙ places_are (links nodes) (length (links nodes)) it.tree low it.linked
+
+  whole_pairs : pairs_at nodes (places_at (links nodes) root) ≡ pairs nodes root
+  whole_pairs = ap (pairs_at nodes) whole_places ∙ spots_pairs nodes it.tree it.filled ∙ sym (sound_pairs cmp nodes root it)
+
+  whole_sorted : Ascending cmp (pairs_at nodes (places_at (links nodes) root))
+  whole_sorted = subst (Ascending cmp) (sym (whole_pairs ∙ sound_pairs cmp nodes root it)) it.ascending
+
+  whole_once : (p : ℕ) → times p (places_at (links nodes) root) ≤ 1
+  whole_once p =
+      let same_count = ap (times p) whole_places ∙ times_spots p it.tree in
+      let most = sound_once cmp nodes root it p in
+      omega only (same_count, most)
+
+  whole_within : Each (λ p. p < length nodes) (places_at (links nodes) root)
+  whole_within =
+      subst (λ n. Each (λ p. p < n) (places_at (links nodes) root)) (length_map link_of nodes) (stands_within (links nodes) root root_stands)
+
+  no_pairs : (front back : List ℕ) → front ≡ [] → back ≡ [] → Walks (links nodes) root front back × (between nodes root front back ≡ [])
+  no_pairs front back f b =
+      subst (λ e. Walks (links nodes) root e back × (between nodes root e back ≡ [])) (sym f)
+        (subst (λ e. Walks (links nodes) root [] e × (between nodes root [] e ≡ [])) (sym b)
+          (empty_walks (links nodes) root root_stands whole_once, ap (pairs_at nodes) (nothing_between (links nodes) root [])))
+
+  all_pairs : (front back : List ℕ) → AllStand (links nodes) front → AllStand (links nodes) back
+      → ahead false (links nodes) front ≡ places_at (links nodes) root → ahead true (links nodes) back ≡ places_at (links nodes) root
+      → Walks (links nodes) root front back × (between nodes root front back ≡ pairs nodes root)
+  all_pairs front back front_stands back_stands f b = elim (some_or_none (places_at (links nodes) root)) [
+    | inl none ↦
+      let (walks, nothing) = no_pairs front back (ended (links nodes) false front front_stands (f ∙ none))
+            (ended (links nodes) true back back_stands (b ∙ none)) in
+      (walks, nothing ∙ ap (pairs_at nodes) (sym none) ∙ whole_pairs)
+    | inr some ↦
+      let all = places_at (links nodes) root in
+      let whole : all ≡ [] ++ (all ++ []) = sym (append-nil all) in
+      let f' : ahead false (links nodes) front ≡ all ++ [] = f ∙ sym (append-nil all) in
+      (record {
+          stands = root_stands; once = whole_once; front_stands = front_stands; back_stands = back_stands;
+          spans = inr ([], all, [], some, whole, f', b);
+        },
+        ap (pairs_at nodes) (middle (links nodes) root front back [] all [] whole f' b) ∙ whole_pairs)
+  ]
+
+  mod _ (order : IsTotalOrder cmp) (start end : Bound K) where
+    P : ℕ → Bool
+    P = reached cmp false start nodes
+
+    Q : ℕ → Bool
+    Q = reached cmp true end nodes
+
+    kept_twice : pairs_at nodes (kept (reached cmp true end nodes) (kept (reached cmp false start nodes) (places_at (links nodes) root)))
+        ≡ in_range cmp start end (pairs nodes root)
+    kept_twice =
+        pairs_kept nodes cmp order true end (kept (reached cmp false start nodes) (places_at (links nodes) root))
+        ∙ ap (kept λ pair. reaches cmp true end pair.0)
+          (pairs_kept nodes cmp order false start (places_at (links nodes) root) ∙ ap (kept λ pair. reaches cmp false start pair.0) whole_pairs)
+
+    first_of_range : (front front0 : List ℕ) (at : ℕ) → AllStand (links nodes) front → front ≡ front0 ++ [ at ]
+        → ahead false (links nodes) front ≡ kept (reached cmp false start nodes) (places_at (links nodes) root)
+        → (more : List ℕ) × (kept (reached cmp false start nodes) (places_at (links nodes) root) ≡ at ∷ more)
+    first_of_range front front0 at stands is f =
+        let below = (all_pop (links nodes) front0 at (subst (AllStand (links nodes)) is stands)).1 in
+        let (more, starts) = first_ahead (links nodes) root front0 at below in
+        (more, sym f ∙ ap (ahead false (links nodes)) is ∙ starts)
+
+    some_pairs : (front back front0 : List ℕ) (at : ℕ) → AllStand (links nodes) front → AllStand (links nodes) back
+        → ahead false (links nodes) front ≡ kept (reached cmp false start nodes) (places_at (links nodes) root)
+        → ahead true (links nodes) back ≡ kept (reached cmp true end nodes) (places_at (links nodes) root)
+        → front ≡ front0 ++ [ at ] → reached cmp true end nodes at ≡ true
+        → Walks (links nodes) root front back × (between nodes root front back ≡ in_range cmp start end (pairs nodes root))
+    some_pairs front back front0 at front_stands back_stands f b is passes =
+        let (more, starts) = first_of_range front front0 at front_stands is f in
+        let (pre, post, some, whole, front_is, back_is) =
+              overlap nodes cmp order start end (places_at (links nodes) root) whole_sorted whole_within at more starts passes in
+        let rest = kept (reached cmp true end nodes) (kept (reached cmp false start nodes) (places_at (links nodes) root)) in
+        (record {
+            stands = root_stands; once = whole_once; front_stands = front_stands; back_stands = back_stands;
+            spans = inr (pre, rest, post, some, whole, f ∙ front_is, b ∙ back_is);
+          },
+          ap (pairs_at nodes) (middle (links nodes) root front back pre rest post whole (f ∙ front_is) (b ∙ back_is)) ∙ kept_twice)
+
+    none_after : (front front0 : List ℕ) (at : ℕ) → AllStand (links nodes) front
+        → ahead false (links nodes) front ≡ kept (reached cmp false start nodes) (places_at (links nodes) root)
+        → front ≡ front0 ++ [ at ] → reached cmp true end nodes at ≡ false → in_range cmp start end (pairs nodes root) ≡ []
+    none_after front front0 at stands f is fails =
+        let (more, starts) = first_of_range front front0 at stands is f in
+        sym kept_twice ∙ ap (pairs_at nodes) (no_overlap nodes cmp order start end (places_at (links nodes) root) whole_sorted whole_within at more starts fails)
+
+    none_at_all : (front : List ℕ) → front ≡ [] → ahead false (links nodes) front ≡ kept (reached cmp false start nodes) (places_at (links nodes) root)
+        → in_range cmp start end (pairs nodes root) ≡ []
+    none_at_all front is f =
+        sym kept_twice
+        ∙ ap (λ e. pairs_at nodes (kept (reached cmp true end nodes) e)) (sym f ∙ ap (ahead false (links nodes)) is)
+
+pub walk-both_ends-returns {𝓁} : needs.walk-both_ends-returns-goal {𝓁}
+walk-both_ends-returns g known cmp sound =
+    let all = links known.args.nodes.now in
+    let places = places_at all known.args.root in
+    all_pairs cmp known.args.nodes.now known.args.root sound known.borrow-dive.new known.borrow-dive-2.new
+      known.dive.ensures.stands known.dive-2.ensures.stands
+      (known.dive.ensures.ahead ∙ ap (λ e. lay false places (ahead false all e)) known.new-front.ensures.value ∙ lay_none false places)
+      (known.dive-2.ensures.ahead ∙ ap (λ e. lay true places (ahead true all e)) known.new-back.ensures.value ∙ lay_none true places)
+
+pub walk-seek_both-seek-front-requires {𝓁} : needs.walk-seek_both-seek-front-requires-goal {𝓁}
+walk-seek_both-seek-front-requires g known = root_stands g.K-Ord.cmp known.args.nodes.now known.args.root known.requires
+
+pub walk-seek_both-seek-requires {𝓁} : needs.walk-seek_both-seek-requires-goal {𝓁}
+walk-seek_both-seek-requires g known = root_stands g.K-Ord.cmp known.args.nodes.now known.args.root known.requires
+
+pub walk-seek_both-in_bounds-nodes {𝓁} : needs.walk-seek_both-in_bounds-nodes-goal {𝓁}
+walk-seek_both-in_bounds-nodes g known =
+    let nodes = known.args.nodes.now in
+    let front = known.seek-front.result in
+    let b = known.in-Some.field-0.now in
+    let last_ : get_elem? front (length front - 1) ≡ Some b =
+      subst (λ e. get_elem? e (length e - 1) ≡ Some b) known.deref.ensures.value (grind_qf only (known.last.ensures.value, known.in-Some.is)) in
+    let below = (all_pop (links nodes) (take (length front - 1) front) b
+          (subst (AllStand (links nodes)) (as_snoc front last_) known.seek-front.ensures.stands)).1 in
+    let long = length_map link_of nodes in
+    omega only (below, long)
+
+-- The last place of a path that isn't empty.
+last_place : (front slice : List ℕ) (b : ℕ) → slice ≡ front → get_elem? slice (length slice - 1) ≡ Some b
+    → front ≡ take (length front - 1) front ++ [ b ]
+last_place front slice b same_list is = as_snoc front (subst (λ e. get_elem? e (length e - 1) ≡ Some b) same_list is)
+
+pub walk-seek_both-returns-then-reaches-clause-walks {𝓁} : needs.walk-seek_both-returns-then-reaches-clause-walks-goal {𝓁}
+walk-seek_both-returns-then-reaches-clause-walks g known =
+    let nodes = known.args.nodes.now in
+    let root = known.args.root in
+    let sorted = whole_sorted g.K-Ord.cmp nodes root known.requires in
+    let front = known.seek-front.result in
+    let b = known.in-Some.field-0.now in
+    (some_pairs g.K-Ord.cmp nodes root known.requires g.K-Ord.total (read known.args.start) (read known.args.end) front known.seek.result
+      (take (length front - 1) front) b known.seek-front.ensures.stands known.seek.ensures.stands
+      (known.seek-front.ensures.ahead sorted) (known.seek.ensures.ahead sorted)
+      (last_place front known.deref.result.now b known.deref.ensures.value (grind_qf only (known.last.ensures.value, known.in-Some.is)))
+      (reached_is nodes g.K-Ord.cmp g.K-Ord.total true (read known.args.end) b known.element-nodes.is
+        ∙ sym known.reaches.ensures.value ∙ known.if-reaches.is)).0
+
+pub walk-seek_both-returns-then-reaches-clause-gives {𝓁} : needs.walk-seek_both-returns-then-reaches-clause-gives-goal {𝓁}
+walk-seek_both-returns-then-reaches-clause-gives g known =
+    let nodes = known.args.nodes.now in
+    let root = known.args.root in
+    let sorted = whole_sorted g.K-Ord.cmp nodes root known.requires in
+    let front = known.seek-front.result in
+    let b = known.in-Some.field-0.now in
+    (some_pairs g.K-Ord.cmp nodes root known.requires g.K-Ord.total (read known.args.start) (read known.args.end) front known.seek.result
+      (take (length front - 1) front) b known.seek-front.ensures.stands known.seek.ensures.stands
+      (known.seek-front.ensures.ahead sorted) (known.seek.ensures.ahead sorted)
+      (last_place front known.deref.result.now b known.deref.ensures.value (grind_qf only (known.last.ensures.value, known.in-Some.is)))
+      (reached_is nodes g.K-Ord.cmp g.K-Ord.total true (read known.args.end) b known.element-nodes.is
+        ∙ sym known.reaches.ensures.value ∙ known.if-reaches.is)).1
+
+pub walk-seek_both-returns-clause-walks {𝓁} : needs.walk-seek_both-returns-clause-walks-goal {𝓁}
+walk-seek_both-returns-clause-walks g known =
+    (no_pairs g.K-Ord.cmp known.args.nodes.now known.args.root known.requires known.new.result known.new-2.result
+      known.new.ensures.value known.new-2.ensures.value).0
+
+pub walk-seek_both-returns-clause-gives {𝓁} : needs.walk-seek_both-returns-clause-gives-goal {𝓁}
+walk-seek_both-returns-clause-gives g known =
+    let nodes = known.args.nodes.now in
+    let root = known.args.root in
+    let sorted = whole_sorted g.K-Ord.cmp nodes root known.requires in
+    let front = known.seek-front.result in
+    let start = read known.args.start in
+    let end = read known.args.end in
+    let ahead_is = known.seek-front.ensures.ahead sorted in
+    (no_pairs g.K-Ord.cmp nodes root known.requires known.new.result known.new-2.result known.new.ensures.value known.new-2.ensures.value).1
+    ∙ sym (elim known.after-match-last.branch [
+      | inl way ↦
+        let b = way.in-Some.field-0.now in
+        none_after g.K-Ord.cmp nodes root known.requires g.K-Ord.total start end front (take (length front - 1) front) b
+          known.seek-front.ensures.stands ahead_is
+          (last_place front known.deref.result.now b known.deref.ensures.value (grind_qf only (known.last.ensures.value, way.in-Some.is)))
+          (reached_is nodes g.K-Ord.cmp g.K-Ord.total true end b way.element-nodes.is
+            ∙ sym way.reaches.ensures.value ∙ way.if-reaches.is)
+      | inr way ↦
+        let empty : length known.deref.result.now ≡ 0 = grind_qf only (known.last.ensures.value, way.in-None.is) in
+        none_at_all g.K-Ord.cmp nodes root known.requires g.K-Ord.total start end front
+          (no_length front (ap length (sym known.deref.ensures.value) ∙ empty)) ahead_is
+    ])
+
+-- ---- Iterators
+
+weaker : {K V : Type 0} {nodes : List (nodes-Node K V)} {N : Type 0} {S : nodes-Node K V → Type 0} (got : Option ℕ)
+    → elim got as (λ _. Type 0) [
+      | None ↦ N
+      | Some at ↦ (it : nodes-Node K V) × (get_elem? nodes at ≡ Some it) × S it
+    ]
+    → elim got as (λ _. Type 0) [
+      | None ↦ Unit
+      | Some at ↦ (it : nodes-Node K V) × (get_elem? nodes at ≡ Some it)
+    ]
+weaker None _ = tt
+weaker (Some _) it = (it.0, it.1)
+
+pub iter-impl-Iterator-for-Range-a-K-V-next-in_bounds-nodes {𝓁} : needs.iter-impl-Iterator-for-Range-a-K-V-next-in_bounds-nodes-goal {𝓁}
+iter-impl-Iterator-for-Range-a-K-V-next-in_bounds-nodes g known =
+    let got = (known.turn-at.ensures.value known.fields_of-self.root known.invariant_of-self.walks).1 in
+    let there = subst (λ e. elim e as (λ _. Type 0) [
+          | None ↦ Unit
+          | Some at ↦ (it : nodes-Node g.K.Value g.V.Value) × (get_elem? known.fields_of-self.nodes.now at ≡ Some it)
+        ]) known.in_ok-at.is (weaker known.turn-at.result got) in
+    at_bound known.fields_of-self.nodes.now known.in_ok-at.field-0 there.1
+
+pub iter-impl-DoubleEndedIterator-for-Range-a-K-V-next_back-in_bounds-nodes {𝓁} : needs.iter-impl-DoubleEndedIterator-for-Range-a-K-V-next_back-in_bounds-nodes-goal {𝓁}
+iter-impl-DoubleEndedIterator-for-Range-a-K-V-next_back-in_bounds-nodes g known =
+    let got = (known.turn-at.ensures.value known.fields_of-self.root known.invariant_of-self.walks).1 in
+    let there = subst (λ e. elim e as (λ _. Type 0) [
+          | None ↦ Unit
+          | Some at ↦ (it : nodes-Node g.K.Value g.V.Value) × (get_elem? known.fields_of-self.nodes.now at ≡ Some it)
+        ]) known.in_ok-at.is (weaker known.turn-at.result got) in
+    at_bound known.fields_of-self.nodes.now known.in_ok-at.field-0 there.1
+
+pub iter-impl-RBTree-K-V-iter-both_ends-front-requires {𝓁} : needs.iter-impl-RBTree-K-V-iter-both_ends-front-requires-goal {𝓁}
+iter-impl-RBTree-K-V-iter-both_ends-front-requires g known =
+    subst (λ e. Stands (links e) known.fields_of-self.root) (sym known.deref.ensures.value)
+      (root_stands g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+pub iter-impl-RBTree-K-V-iter-invariant_of-result-2 {𝓁} : needs.iter-impl-RBTree-K-V-iter-invariant_of-result-2-goal {𝓁}
+iter-impl-RBTree-K-V-iter-invariant_of-result-2 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let sound = known.invariant_of-self.sound in
+    let same_nodes = known.deref.ensures.value in
+    let front = known.both_ends-front.result.0 in
+    let back = known.both_ends-front.result.1 in
+    let is : between known.deref.result.now root front back ≡ pairs known.deref.result.now root =
+      (known.both_ends-front.ensures.value g.K-Ord.cmp (subst (λ e. Sound g.K-Ord.cmp e root) (sym same_nodes) sound)).1 in
+    record {
+      counted = known.len.ensures.value ∙ sym (sound_length g.K-Ord.cmp nodes root sound)
+        ∙ ap (λ e. length (pairs e root)) (sym same_nodes) ∙ ap length (sym is)
+        ∙ ap (λ e. length (between e root front back)) (same_nodes ∙ sym known.deref-2.ensures.value);
+    }
+
+pub impl-RBTree-K-V-first_key_value-end_of-requires {𝓁} : needs.impl-RBTree-K-V-first_key_value-end_of-requires-goal {𝓁}
+impl-RBTree-K-V-first_key_value-end_of-requires g known =
+    subst (λ e. Stands (links e) known.fields_of-self.root) (sym known.deref-2.ensures.value)
+      (root_stands g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (nodes slice : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+    (same_nodes : slice ≡ nodes) (side : Bool) (at : ℕ)
+    (ends : (t : Tree (K × V)) → Linked (links slice) t → root ≡ root_of t → at ≡ end_place NIL side t) where
+  end_pair_is : mapped item_of (get_elem? nodes at) ≡ cond side (last (pairs nodes root)) (first (pairs nodes root))
+  end_pair_is =
+      sym (at_map item_of nodes at)
+      ∙ ap (get_elem? (items nodes)) (ends it.tree (subst (λ e. Linked (links e) it.tree) (sym same_nodes) it.linked) it.starts)
+      ∙ sym (pair_at_end nodes it.tree it.linked it.tree it.filled side)
+      ∙ ap (λ e. cond side (last e) (first e)) (sym (sound_pairs cmp nodes root it))
+
+pub impl-RBTree-K-V-first_key_value-returns {𝓁} : needs.impl-RBTree-K-V-first_key_value-returns-goal {𝓁}
+impl-RBTree-K-V-first_key_value-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let at = known.end_of.result in
+    let is = end_pair_is g.K-Ord.cmp nodes known.deref-2.result.now root known.invariant_of-self.sound known.deref-2.ensures.value false at
+          known.end_of.ensures.value in
+    elim known.match-get.branch [
+      | inl way ↦
+        let there : get_elem? nodes at ≡ Some way.in-Some.field-0.now =
+          ap (λ e. get_elem? e at) (sym known.deref.ensures.value) ∙ grind_qf only (known.get.ensures.value, way.in-Some.is) in
+        ap pair_seen way.value-is ∙ ap (mapped item_of) (sym there) ∙ is ∙ ap first (sym known.fields_of-self.is)
+      | inr way ↦
+        let none : get_elem? nodes at ≡ None =
+          ap (λ e. get_elem? e at) (sym known.deref.ensures.value)
+          ∙ get_elem?-eq-none known.deref.result.now (grind only (known.get.ensures.value, way.in-None.is)) in
+        ap pair_seen way.value-is ∙ ap (mapped item_of) (sym none) ∙ is ∙ ap first (sym known.fields_of-self.is)
+    ]
+
+pub impl-RBTree-K-V-last_key_value-end_of-requires {𝓁} : needs.impl-RBTree-K-V-last_key_value-end_of-requires-goal {𝓁}
+impl-RBTree-K-V-last_key_value-end_of-requires g known =
+    subst (λ e. Stands (links e) known.fields_of-self.root) (sym known.deref-2.ensures.value)
+      (root_stands g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+pub impl-RBTree-K-V-last_key_value-returns {𝓁} : needs.impl-RBTree-K-V-last_key_value-returns-goal {𝓁}
+impl-RBTree-K-V-last_key_value-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let at = known.end_of.result in
+    let is = end_pair_is g.K-Ord.cmp nodes known.deref-2.result.now root known.invariant_of-self.sound known.deref-2.ensures.value true at
+          known.end_of.ensures.value in
+    elim known.match-get.branch [
+      | inl way ↦
+        let there : get_elem? nodes at ≡ Some way.in-Some.field-0.now =
+          ap (λ e. get_elem? e at) (sym known.deref.ensures.value) ∙ grind_qf only (known.get.ensures.value, way.in-Some.is) in
+        ap pair_seen way.value-is ∙ ap (mapped item_of) (sym there) ∙ is ∙ ap last (sym known.fields_of-self.is)
+      | inr way ↦
+        let none : get_elem? nodes at ≡ None =
+          ap (λ e. get_elem? e at) (sym known.deref.ensures.value)
+          ∙ get_elem?-eq-none known.deref.result.now (grind only (known.get.ensures.value, way.in-None.is)) in
+        ap pair_seen way.value-is ∙ ap (mapped item_of) (sym none) ∙ is ∙ ap last (sym known.fields_of-self.is)
+    ]
+
+pub iter-impl-DoubleEndedIterator-for-Keys-a-K-V-next_back-returns {𝓁} : needs.iter-impl-DoubleEndedIterator-for-Keys-a-K-V-next_back-returns-goal {𝓁}
+iter-impl-DoubleEndedIterator-for-Keys-a-K-V-next_back-returns g known =
+    let part : g.K.Value × g.V.Value → g.K.Value = λ pair. pair.0 in
+    elim known.match-next_back.branch [
+      | inl way ↦
+        let one = subst (λ e. YieldsLastBy both_seen known.fields_of-self.pairs e known.borrow-next_back.new) way.in-Some.is
+              known.next_back.ensures.value.lower in
+        subst (λ e. Lifted YieldsLastRef known.args.self.old e known.args.self.new) (sym way.value-is) (record {
+          lower = known.fields_of-self.is ∙ ap (map part) one
+            ∙ map_append part known.borrow-next_back.new [ both_seen way.in-Some.field-0 ]
+            ∙ ap (λ e. e ++ [ way.in-Some.field-0.0.now ]) (sym known.end-self);
+        })
+      | inr way ↦
+        let none = subst (λ e. YieldsLastBy both_seen known.fields_of-self.pairs e known.borrow-next_back.new) way.in-None.is
+              known.next_back.ensures.value.lower in
+        subst (λ e. Lifted YieldsLastRef known.args.self.old e known.args.self.new) (sym way.value-is) (record {
+          lower = (known.fields_of-self.is ∙ ap (map part) none.0, known.end-self ∙ ap (map part) none.1);
+        })
+    ]
+
+-- A list that isn't empty is all but its last element, and that.
+from_last : {A : Type 0} (list : List A) → YieldsLastBy (λ x. x) list (last list) (without_last list)
+from_last [] = (refl, refl)
+from_last (x ∷ rest) = subst (λ e. YieldsLastBy (λ x. x) (x ∷ rest) e (without_last (x ∷ rest))) (sym (by_rest x rest).1) (by_rest x rest).2
+  where
+    by_rest : {A : Type 0} (x : A) (rest : List A)
+        → (y : A) × (last_or (Some x) rest ≡ Some y) × (x ∷ rest ≡ without_last (x ∷ rest) ++ [ y ])
+    by_rest x [] = (x, refl, refl)
+    by_rest x (z ∷ rest) = let (y, one, two) = by_rest z rest in (y, one, ap (λ e. x ∷ e) two)
+
+pub iter-impl-DoubleEndedIterator-for-IntoIter-K-V-next_back-returns {𝓁} : needs.iter-impl-DoubleEndedIterator-for-IntoIter-K-V-next_back-returns-goal {𝓁}
+iter-impl-DoubleEndedIterator-for-IntoIter-K-V-next_back-returns g known =
+    let old = known.fields_of-self.map in
+    let (one, two) = known.pop_last.ensures.value in
+    record {
+      lower = subst (λ e. YieldsLastBy (λ x. x) e known.pop_last.result known.args.self.new) (sym known.fields_of-self.is)
+        (subst (λ e. YieldsLastBy (λ x. x) old e known.args.self.new) (sym one)
+          (subst (YieldsLastBy (λ x. x) old (last old)) (sym (known.end-self ∙ two)) (from_last old)));
+    }
+
+pub iter-impl-DoubleEndedIterator-for-Values-a-K-V-next_back-returns {𝓁} : needs.iter-impl-DoubleEndedIterator-for-Values-a-K-V-next_back-returns-goal {𝓁}
+iter-impl-DoubleEndedIterator-for-Values-a-K-V-next_back-returns g known =
+    let part : g.K.Value × g.V.Value → g.V.Value = λ pair. pair.1 in
+    elim known.match-next_back.branch [
+      | inl way ↦
+        let one = subst (λ e. YieldsLastBy both_seen known.fields_of-self.pairs e known.borrow-next_back.new) way.in-Some.is
+              known.next_back.ensures.value.lower in
+        subst (λ e. Lifted YieldsLastRef known.args.self.old e known.args.self.new) (sym way.value-is) (record {
+          lower = known.fields_of-self.is ∙ ap (map part) one
+            ∙ map_append part known.borrow-next_back.new [ both_seen way.in-Some.field-0 ]
+            ∙ ap (λ e. e ++ [ way.in-Some.field-0.1.now ]) (sym known.end-self);
+        })
+      | inr way ↦
+        let none = subst (λ e. YieldsLastBy both_seen known.fields_of-self.pairs e known.borrow-next_back.new) way.in-None.is
+              known.next_back.ensures.value.lower in
+        subst (λ e. Lifted YieldsLastRef known.args.self.old e known.args.self.new) (sym way.value-is) (record {
+          lower = (known.fields_of-self.is ∙ ap (map part) none.0, known.end-self ∙ ap (map part) none.1);
+        })
+    ]

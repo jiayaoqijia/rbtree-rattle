@@ -1,0 +1,257 @@
+// Copyright 2026 The rbtree-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A map whose keys are kept in order, in a red-black tree. Its methods have the names and the
+//! meaning of those of Rust's `BTreeMap`.
+//!
+//! A contract sees a map as the list of its pairs, in the order of their keys. `specs/Lib.antt` says
+//! what each method does to that list.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.rbtree.specs use Ascending, IsLow, both_seen, found, pair_seen, value_of };
+
+mod edit;
+mod iter;
+mod nodes;
+mod walk;
+
+pub use iter::{IntoIter, Iter, Keys, Range, Values};
+
+use edit::{close, cut, cut_end, find, grow};
+use nodes::{Link, Node, blacken};
+use std::collections::{OrdKey, OrdQuery};
+use std::marker::Model;
+use std::mem;
+use walk::end_of;
+
+/// No node has this place.
+pub(crate) const NIL: usize = usize::MAX;
+
+/// A red-black tree, whose nodes are in one vector.
+#[keyed_by(Ord)]
+#[derive(Drop)]
+pub struct RBTree<K: Ord, V> {
+    nodes: Vec<Node<K, V>>,
+    root: usize,
+
+    ghost sound: { specs.Sound K-Ord.cmp nodes root },
+}
+
+impl<K: Ord, V> Model for RBTree<K, V> {
+    ghost Value = { List (K × V) };
+    ghost RBTree = { λ nodes root. specs.pairs nodes root };
+}
+
+impl<K: Ord, V> RBTree<K, V> {
+    #[inline]
+    pub const fn new() -> RBTree<K, V>
+        ensures { result ≡ [] }
+    {
+        RBTree { nodes: Vec::new(), root: NIL }
+    }
+
+    /// How many pairs there are.
+    #[inline]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+        ensures ascending { Ascending K-Ord.cmp self.now }
+    {
+        self.nodes.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (length self.now) 0 }
+    {
+        self.nodes.is_empty()
+    }
+
+    #[inline]
+    pub fn get_key_value<Q: OrdQuery>(&self, key: Q) -> Option<(&K, &V)>
+    where
+        K: OrdKey<Q>,
+        ensures { pair_seen result ≡ found (specs.against Q-Ord.cmp K-Borrow.borrowed key) self.now }
+    {
+        let (at, _) = find(&self.nodes, self.root, key);
+        match self.nodes.get(at) {
+            Some(node) => Some((&node.key, &node.value)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn get<Q: OrdQuery>(&self, key: Q) -> Option<&V>
+    where
+        K: OrdKey<Q>,
+        ensures { specs.seen result ≡ value_of (found (specs.against Q-Ord.cmp K-Borrow.borrowed key) self.now) }
+    {
+        let (at, _) = find(&self.nodes, self.root, key);
+        match self.nodes.get(at) {
+            Some(node) => Some(&node.value),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn get_mut<Q: OrdQuery>(&mut self, key: Q) -> Option<&mut V>
+    where
+        K: OrdKey<Q>,
+        ensures { specs.Lends self.old self.new (specs.against Q-Ord.cmp K-Borrow.borrowed key) result }
+    {
+        let (at, _) = find(&self.nodes, self.root, key);
+        match self.nodes.get_mut(at) {
+            Some(node) => Some(&mut node.value),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn contains_key<Q: OrdQuery>(&self, key: Q) -> bool
+    where
+        K: OrdKey<Q>,
+        ensures { result ≡ specs.is_some (found (specs.against Q-Ord.cmp K-Borrow.borrowed key) self.now) }
+    {
+        let (at, _) = find(&self.nodes, self.root, key);
+        at != NIL
+    }
+
+    #[inline]
+    pub fn first_key_value(&self) -> Option<(&K, &V)>
+        ensures { pair_seen result ≡ specs.first self.now }
+    {
+        match self.nodes.get(end_of(&self.nodes, self.root, false)) {
+            Some(node) => Some((&node.key, &node.value)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn last_key_value(&self) -> Option<(&K, &V)>
+        ensures { pair_seen result ≡ specs.last self.now }
+    {
+        match self.nodes.get(end_of(&self.nodes, self.root, true)) {
+            Some(node) => Some((&node.key, &node.value)),
+            None => None,
+        }
+    }
+
+    /// How many keys a search for this one looks at.
+    pub fn comparisons<Q: OrdQuery>(&self, key: Q) -> usize
+    where
+        K: OrdKey<Q>,
+        ensures { IsLow result (length self.now) }
+    {
+        let (_, steps) = find(&self.nodes, self.root, key);
+        steps
+    }
+
+    /// The place of the root, for a test that looks at the tree itself.
+    pub fn root_place(&self) -> usize {
+        self.root
+    }
+
+    /// The node at a place: its key, the places of its children, and whether it is red. No node has the
+    /// place `usize::MAX`.
+    pub fn node_at(&self, place: usize) -> Option<(&K, usize, usize, bool)> {
+        match self.nodes.get(place) {
+            Some(node) => Some((&node.key, node.link.left, node.link.right, node.link.red)),
+            None => None,
+        }
+    }
+
+    /// If the key is there, this keeps the stored key and returns the old value.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Drop,
+        ensures { result ≡ value_of (found (K-Ord.cmp key) self.old) }
+        ensures inserts { self.new ≡ specs.inserted (K-Ord.cmp key) (key, value) self.old }
+    {
+        let new = self.nodes.len();
+        self.nodes.push(Node { key, value, link: Link { left: NIL, right: NIL, red: true } });
+        let grown = grow(&mut self.nodes, self.root, new);
+        if grown.same != NIL {
+            let Node { value, .. } = self.nodes.swap_remove(new);
+            return Some(mem::replace(&mut self.nodes[grown.same].value, value));
+        }
+        blacken(&mut self.nodes, grown.root);
+        self.root = grown.root;
+        None
+    }
+
+    pub fn remove_entry<Q: OrdQuery>(&mut self, key: Q) -> Option<(K, V)>
+    where
+        K: OrdKey<Q>,
+        ensures { result ≡ found (specs.against Q-Ord.cmp K-Borrow.borrowed key) self.old }
+        ensures removes { self.new ≡ specs.removed (specs.against Q-Ord.cmp K-Borrow.borrowed key) self.old }
+    {
+        let gone = cut(&mut self.nodes, self.root, key);
+        if gone.found == NIL {
+            self.root = gone.part.root;
+            return None;
+        }
+        let (root, node) = close(&mut self.nodes, gone.found, gone.part.root);
+        self.root = root;
+        Some((node.key, node.value))
+    }
+
+    #[inline]
+    pub fn remove<Q: OrdQuery>(&mut self, key: Q) -> Option<V>
+    where
+        K: OrdKey<Q> + Drop,
+        ensures { result ≡ value_of (found (specs.against Q-Ord.cmp K-Borrow.borrowed key) self.old) }
+        ensures removes { self.new ≡ specs.removed (specs.against Q-Ord.cmp K-Borrow.borrowed key) self.old }
+    {
+        match self.remove_entry(key) {
+            Some((_, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    pub fn pop_first(&mut self) -> Option<(K, V)>
+        ensures { (result ≡ specs.first self.old) × (self.new ≡ specs.without_first self.old) }
+    {
+        let gone = cut_end(&mut self.nodes, self.root, false);
+        if gone.found == NIL {
+            self.root = gone.part.root;
+            return None;
+        }
+        let (root, node) = close(&mut self.nodes, gone.found, gone.part.root);
+        self.root = root;
+        Some((node.key, node.value))
+    }
+
+    pub fn pop_last(&mut self) -> Option<(K, V)>
+        ensures { (result ≡ specs.last self.old) × (self.new ≡ specs.without_last self.old) }
+    {
+        let gone = cut_end(&mut self.nodes, self.root, true);
+        if gone.found == NIL {
+            self.root = gone.part.root;
+            return None;
+        }
+        let (root, node) = close(&mut self.nodes, gone.found, gone.part.root);
+        self.root = root;
+        Some((node.key, node.value))
+    }
+
+    /// This keeps the memory.
+    pub fn clear(&mut self)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new ≡ [] }
+    {
+        self.nodes.clear();
+        self.root = NIL;
+    }
+}
+
+impl<K: Ord, V> Default for RBTree<K, V> {
+    ghost is_default = { λ it. it ≡ [] };
+
+    #[inline]
+    fn default() -> RBTree<K, V> {
+        RBTree::new()
+    }
+}

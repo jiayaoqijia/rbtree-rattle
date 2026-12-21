@@ -1,0 +1,204 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A removal from the links is the removal from the tree.
+
+from RattleGenerated.Prelude use
+    Bool, List, Some, cond, false, inl, inr, length, refl, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, same_or_not
+from native.List use get_elem?, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link
+from Rattle.rbtree.specs.Links use Leaves, Linked, Once, arm, dyed, join, link_at, links, root_of, same, splice, uses
+from Rattle.rbtree.specs.Trees use
+    Calm, Tree, cells, end_item, end_place, fork, is_red, joined, leaf, near, node, spliced, unhooked, without_end
+from Rattle.rbtree.crate.proofs.Leaning use lean_becomes, leaves_at
+from Rattle.rbtree.crate.proofs.Mending use
+    fork_linked, kept_linked, linked_fork, no_nil, reads, reads_red, root_fork, same_apart, same_itself, set_kept,
+    set_linked, uses_fork
+from Rattle.rbtree.crate.proofs.Shapes use joined_cells, same_uses
+
+mod _ {A : Type 0} where
+  -- Each node of the first tree is in the second.
+  abbrev pub Inside : (small big : Tree A) → Type 0
+  Inside small big = (p : ℕ) → uses p small ≤ uses p big
+
+  pub calm_near : (side : Bool) (t : Tree A) → Calm t → is_red t ≡ true → is_red (near side t) ≡ false
+  calm_near _ leaf _ red = refl
+  calm_near false (node _ _ _ _ _) it red = (it.0 red).0
+  calm_near true (node _ _ _ _ _) it red = (it.0 red).1
+
+  pub linked_place : (links : List nodes-Link) (p : ℕ) (t : Tree A) → Linked links t → 1 ≤ uses p t → p < length links
+  linked_place _ _ leaf _ none = absurd (omega only none)
+  linked_place links p (node at _ _ l r) it used = elim (same_or_not p at) [
+    | inl is ↦ subst (λ e. e < length links) (sym is) (at_bound links at it.0)
+    | inr differs ↦
+        let no = same_apart p at differs in
+        let which : (1 ≤ uses p l) ⊎ (1 ≤ uses p r) = omega only (used, no) in
+        elim which [
+          | inl here ↦ linked_place links p l it.1 here
+          | inr here ↦ linked_place links p r it.2 here
+        ]
+  ]
+
+  -- `near` is the root of what is left of the near child.
+  pub join_becomes : (whole : Tree A) (links : List nodes-Link) (side : Bool) (at : ℕ) (red : Bool) (x : A)
+      (s : Tree A) (root : ℕ) (short : Bool) (r : Tree A)
+      → Linked links s → Linked links r
+      → root ≡ root_of s
+      → at < length links
+      → Once whole
+      → Inside (fork side at red x s r) whole
+      → Calm r
+      → Leaves whole links (join side links at red root short (root_of r)) (joined side at red x (s, short) r)
+  join_becomes whole links side at red x s root short r on_s on_r is_root below once inside calm =
+      let t = fork side at red x s r in
+      let once_t : Once t = λ p. let a = inside p in let b = once p in omega only (a, b) in
+      let used : (p : ℕ) → uses p t ≡ same p at + (uses p s + uses p r) = λ p. uses_fork side p at red x s r in
+      let v = arm side red root (root_of r) in
+      let one = set links at v in
+      let t_at = once_t at in let u_at = used at in let s_at = same_itself at in
+      let on_t : Linked one t =
+        fork_linked one side at red x s r
+          (at_set_same links at v below ∙ ap (λ e. Some (arm side red e (root_of r))) is_root)
+          (set_linked links at v s on_s (omega only (t_at, u_at, s_at)))
+          (set_linked links at v r on_r (omega only (t_at, u_at, s_at))) in
+      let first : (p : ℕ) → uses p whole ≡ 0 → get_elem? one p ≡ get_elem? links p =
+        λ p none. set_kept t links at v (omega only (u_at, s_at)) p (let a = inside p in omega only (a, none)) in
+      by_short short on_t once_t first
+    where
+      by_short : (short : Bool) → Linked (set links at (arm side red root (root_of r))) (fork side at red x s r)
+          → Once (fork side at red x s r)
+          → ((p : ℕ) → uses p whole ≡ 0 → get_elem? (set links at (arm side red root (root_of r))) p ≡ get_elem? links p)
+          → Leaves whole links (join side links at red root short (root_of r)) (joined side at red x (s, short) r)
+      by_short false on_t _ first = record {
+        becomes = record { linked = on_t; starts = sym (root_fork side at red x s r); kept = first };
+        shortens = refl;
+      }
+      by_short true on_t once_t first =
+          let new = set links at (arm side red root (root_of r)) in
+          let after = lean_becomes side at x new red s r (calm_near side r calm) on_t once_t in
+          record {
+            becomes = record {
+              linked = after.becomes.linked;
+              starts = after.becomes.starts;
+              kept = λ p none. after.becomes.kept p (let a = inside p in omega only (a, none)) ∙ first p none;
+            };
+            shortens = after.shortens;
+          }
+
+  pub splice_becomes : (whole : Tree A) (links : List nodes-Link) (red : Bool) (c : Tree A)
+      → Linked links c
+      → Once whole
+      → Inside c whole
+      → Leaves whole links (splice links red (root_of c)) (spliced red c)
+  splice_becomes whole links true c on_c _ _ =
+      record { becomes = record { linked = on_c; starts = refl; kept = λ _ _. refl }; shortens = refl }
+  splice_becomes whole links false leaf on_c _ _ =
+      leaves_at
+        (ap (λ e. cond e (set links NIL (dyed false (link_at links NIL)), NIL, false) (links, NIL, true))
+          (reads_red {A = A} links leaf on_c))
+        (record { becomes = record { linked = on_c; starts = refl; kept = λ _ _. refl }; shortens = refl })
+  splice_becomes whole links false (node b false y l r) on_c _ _ =
+      leaves_at
+        (ap (λ e. cond e (set links b (dyed false (link_at links b)), b, false) (links, b, true))
+          (reads_red links (node b false y l r) on_c))
+        (record { becomes = record { linked = on_c; starts = refl; kept = λ _ _. refl }; shortens = refl })
+  splice_becomes whole links false (node b true y l r) on_c once inside =
+      let v : nodes-Link = record { left = root_of l; right = root_of r; red = false } in
+      let o = once b in let i = inside b in let s = same_itself b in
+      leaves_at
+        (ap (λ e. cond e (set links b (dyed false (link_at links b)), b, false) (links, b, true))
+            (reads_red links (node b true y l r) on_c)
+          ∙ ap (λ e. (set links b (dyed false e), b, false)) (reads links (node b true y l r) on_c))
+        (record {
+          becomes = record {
+            linked = (at_set_same links b v (at_bound links b on_c.0),
+              set_linked links b v l on_c.1 (omega only (o, i, s)), set_linked links b v r on_c.2 (omega only (o, i, s)));
+            starts = refl;
+            kept = set_kept whole links b v (omega only (i, s));
+          };
+          shortens = refl;
+        })
+
+  -- ---- Which places are left
+
+  pub spliced_cells : (red : Bool) (c : Tree A) → cells (spliced red c).0 ≡ cells c
+  spliced_cells true _ = refl
+  spliced_cells false leaf = refl
+  spliced_cells false (node _ true _ _ _) = refl
+  spliced_cells false (node _ false _ _ _) = refl
+
+  pub joined_uses : (side : Bool) (at : ℕ) (red : Bool) (x : A) (part : Tree A × Bool) (r : Tree A) (p : ℕ)
+      → uses p (joined side at red x part r).0 ≡ same p at + (uses p part.0 + uses p r)
+  joined_uses side at red x part r p =
+      same_uses (joined side at red x part r).0 (fork side at red x part.0 r) (joined_cells at x side red part r) p
+      ∙ uses_fork side p at red x part.0 r
+
+  pub end_uses : (none : ℕ) (side : Bool) (t : Tree A) (p : ℕ) → t ≢ leaf
+      → same p (end_place none side t) + uses p (without_end side t).0 ≡ uses p t
+  end_uses _ _ leaf _ not_leaf = absurd (not_leaf refl)
+  end_uses none false (node at red x leaf r) p _ =
+      let is = same_uses (spliced red r).0 r (spliced_cells red r) p in omega only is
+  end_uses none false (node at red x (node b color y l m) r) p _ =
+      let n = node b color y l m in
+      let later = end_uses none false (node b color y l m) p (λ is. grind only is) in
+      let is = joined_uses false at red x (without_end false n) r p in
+      omega only (later, is)
+  end_uses none true (node at red x l leaf) p _ =
+      let is = same_uses (spliced red l).0 l (spliced_cells red l) p in omega only is
+  end_uses none true (node at red x l (node b color y m r)) p _ =
+      let n = node b color y m r in
+      let later = end_uses none true (node b color y m r) p (λ is. grind only is) in
+      let is = joined_uses true at red x (without_end true n) l p in
+      omega only (later, is)
+
+  pub unhooked_uses : (none : ℕ) (red : Bool) (x : A) (l r : Tree A) (p : ℕ)
+      → uses p (unhooked none red x l r).0 ≡ uses p l + uses p r
+  unhooked_uses none red x leaf r p =
+      let is = same_uses (spliced red r).0 r (spliced_cells red r) p in omega only is
+  unhooked_uses none red x (node a red_a x_a l m) leaf p =
+      let n = node a red_a x_a l m in
+      let is = same_uses (spliced red n).0 n (spliced_cells red n) p in omega only is
+  unhooked_uses none red x (node a red_a x_a l m) (node b red_b x_b s r) p =
+      let n = node a red_a x_a l m in
+      let right = node b red_b x_b s r in
+      let all = end_uses none false right p (λ is. grind only is) in
+      let is = joined_uses true (end_place none false right) red (end_item x false right) (without_end false right) n p in
+      omega only (all, is)
+
+  -- ---- One step, given what became of the near child
+
+  pub step_becomes : (links : List nodes-Link) (side : Bool) (at : ℕ) (red : Bool) (x : A) (n r : Tree A)
+      (got : List nodes-Link × ℕ × Bool) (part : Tree A × Bool)
+      → Linked links (fork side at red x n r)
+      → Once (fork side at red x n r)
+      → Calm r
+      → Leaves n links got part
+      → Inside part.0 n
+      → Leaves (fork side at red x n r) links (join side got.0 at red got.1 got.2 (root_of r)) (joined side at red x part r)
+  step_becomes links side at red x n r got part linked once calm after inside =
+      let whole = fork side at red x n r in
+      let (here, on_n, on_r) = linked_fork links side at red x n r linked in
+      let used : (p : ℕ) → uses p whole ≡ same p at + (uses p n + uses p r) = λ p. uses_fork side p at red x n r in
+      let o = once at in let u = used at in let s = same_itself at in
+      let still : get_elem? got.0 at ≡ get_elem? links at = after.becomes.kept at (omega only (o, u, s)) in
+      let r_after : Linked got.0 r =
+        kept_linked n r links got.0 after.becomes.kept (no_nil got.0 part.0 after.becomes.linked)
+          (λ p. let a = once p in let b = used p in omega only (a, b)) on_r in
+      let small : Inside (fork side at red x part.0 r) whole =
+        λ p. let a = used p in let b = uses_fork side p at red x part.0 r in let c = inside p in omega only (a, b, c) in
+      let last = join_becomes whole got.0 side at red x part.0 got.1 got.2 r after.becomes.linked r_after
+            after.becomes.starts (at_bound got.0 at (still ∙ here)) once small calm in
+      record {
+        becomes = record {
+          linked = subst (λ e. Linked (join side got.0 at red got.1 got.2 (root_of r)).0 (joined side at red x (part.0, e) r).0)
+              after.shortens last.becomes.linked;
+          starts = subst (λ e. (join side got.0 at red got.1 got.2 (root_of r)).1 ≡ root_of (joined side at red x (part.0, e) r).0)
+              after.shortens last.becomes.starts;
+          kept = λ p none.
+              last.becomes.kept p none ∙ after.becomes.kept p (let a = used p in omega only (a, none));
+        };
+        shortens = subst (λ e. (join side got.0 at red got.1 got.2 (root_of r)).2 ≡ (joined side at red x (part.0, e) r).1)
+            after.shortens last.shortens;
+      }

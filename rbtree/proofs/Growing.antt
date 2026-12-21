@@ -1,0 +1,194 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A new pair in a map, with one more node.
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use ◌∷◌, [], List, None, Some, false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, at_set_same, same_or_not
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering
+from native.List use get_elem?, get_elem?-eq-none, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link, nodes-Node
+from Rattle.rbtree.specs.Links use
+    Grows, Filled, Linked, Once, dyed, item_of, items, link_at, link_of, links, root_of, same, uses
+from Rattle.rbtree.specs.Trees use flat, Level, Tree, blackened, cells, fixed, grown, leaf, node, place
+from Rattle.core.specs.Traits.Cmp use Equal
+from Rattle.rbtree.specs use Ascending, Sound, found, inserted
+from Rattle.rbtree.crate.proofs.Balance use blackened_black, blackened_calm, grown_level, grown_nearly
+from Rattle.rbtree.crate.proofs.Changing use same_filled
+from Rattle.rbtree.crate.proofs.Closing use past_end, sound_once
+from Rattle.rbtree.crate.proofs.Flat use flat_grown, flat_length, flat_same, found_place
+from Rattle.rbtree.crate.proofs.Lists use follows_itself, inserted_ascending, inserted_length, split_of
+from Rattle.rbtree.crate.proofs.Mending use no_nil, reads, same_apart, same_itself, set_linked
+from Rattle.rbtree.crate.proofs.Places use grew, outside
+from Rattle.rbtree.crate.proofs.Reading use at_map, away_after, length_map, map_append, mapped
+from Rattle.rbtree.crate.proofs.Shapes use blackened_cells, fixed_cells, same_uses
+from native.List use length-append
+
+mod _ {K V : Type 0} where
+  -- What a lookup finds, from the nodes.
+  pub outside_items : (nodes : List (nodes-Node K V)) → get_elem? (links nodes) NIL ≡ None → get_elem? (items nodes) NIL ≡ None
+  outside_items nodes none =
+      let past = past_end (links nodes) NIL none in
+      let nodes_long = length_map item_of nodes in
+      let links_long = length_map link_of nodes in
+      get_elem?-eq-none (items nodes) (omega only (past, nodes_long, links_long))
+
+  -- ---- The vector with one more node
+
+  mod _ (nodes : List (nodes-Node K V)) (new : nodes-Node K V) (fits : length nodes < NIL) where
+    pub pushed_linked : (t : Tree (K × V)) → Linked (links nodes) t → Linked (links (nodes ++ [ new ])) t
+    pushed_linked leaf _ =
+        let sizes = length-append nodes [ new ] in
+        let long = length_map link_of (nodes ++ [ new ]) in
+        get_elem?-eq-none (links (nodes ++ [ new ])) (omega only (sizes, long, fits))
+    pushed_linked (node at red x l r) it =
+        (ap (λ e. get_elem? e at) (map_append link_of nodes [ new ])
+            ∙ at_front (links nodes) [ new.link ] at (at_bound (links nodes) at it.0) ∙ it.0,
+          pushed_linked l it.1, pushed_linked r it.2)
+
+    pub pushed_filled : (t : Tree (K × V)) → Filled (items nodes) t → Filled (items (nodes ++ [ new ])) t
+    pushed_filled leaf _ = tt
+    pushed_filled (node at red x l r) it =
+        (ap (λ e. get_elem? e at) (map_append item_of nodes [ new ])
+            ∙ at_front (items nodes) [ (new.key, new.value) ] at (at_bound (items nodes) at it.0) ∙ it.0,
+          pushed_filled l it.1, pushed_filled r it.2)
+
+    pub pushed_there : get_elem? (nodes ++ [ new ]) (length nodes) ≡ Some new
+    pushed_there = at_back nodes [ new ] (length nodes) 0 omega
+
+    pub pushed_item : get_elem? (items (nodes ++ [ new ])) (length nodes) ≡ Some (new.key, new.value)
+    pushed_item = at_map item_of (nodes ++ [ new ]) (length nodes) ∙ ap (mapped item_of) pushed_there
+
+    pub pushed_link : get_elem? (links (nodes ++ [ new ])) (length nodes) ≡ Some new.link
+    pushed_link = at_map link_of (nodes ++ [ new ]) (length nodes) ∙ ap (mapped link_of) pushed_there
+
+  -- ---- The root gets black
+
+  pub dyed_linked : (all : List nodes-Link) (t : Tree (K × V)) → Linked all t → Once t
+      → Linked (set all (root_of t) (dyed false (link_at all (root_of t)))) (blackened t)
+  dyed_linked all leaf it _ = away_after all NIL NIL (dyed false (link_at all NIL)) it
+  dyed_linked all (node at red x l r) it once =
+      let link = dyed false (link_at all at) in
+      let below = once at in
+      let itself = same_itself at in
+      (at_set_same all at link (at_bound all at it.0)
+          ∙ ap (λ e. Some (dyed false e)) (reads all (node at red x l r) it),
+        set_linked all at link l it.1 (omega only (below, itself)), set_linked all at link r it.2 (omega only (below, itself)))
+
+  blackened_root : (t : Tree (K × V)) → root_of (blackened t) ≡ root_of t
+  blackened_root leaf = refl
+  blackened_root (node _ _ _ _ _) = refl
+
+  dyed_level : (h : ℕ) (t : Tree (K × V)) → Level h t → (k : ℕ) × Level k (blackened t)
+  dyed_level h leaf it = (h, it)
+  dyed_level h (node _ true _ _ _) it = (suc h, it)
+  dyed_level h (node _ false _ _ _) it = (h, it)
+
+  -- ---- What an insertion of a new key leaves
+
+  grown_filled : (query : K → Ordering) (items : List (K × V)) (new : ℕ) (pair : K × V) → get_elem? items new ≡ Some pair
+      → get_elem? items NIL ≡ None → (t : Tree (K × V)) → Filled items t → place NIL query t ≡ NIL
+      → Filled items (grown query new pair t)
+  grown_filled _ _ _ _ there _ leaf _ _ = (there, tt, tt)
+  grown_filled query items new pair there none (node at red x l r) it absent =
+      by_way (query x.0) (grown_filled query items new pair there none l it.1)
+        (grown_filled query items new pair there none r it.2) absent
+    where
+      by_way : (way : Ordering)
+          → (place NIL query l ≡ NIL → Filled items (grown query new pair l))
+          → (place NIL query r ≡ NIL → Filled items (grown query new pair r))
+          → elim way as (λ _. ℕ) [ Less ↦ place NIL query l | Equal ↦ at | Greater ↦ place NIL query r ] ≡ NIL
+          → Filled items (elim way as (λ _. Tree (K × V)) [
+              | Less ↦ fixed false at red x (grown query new pair l) r
+              | Equal ↦ node at red (x.0, pair.1) l r
+              | Greater ↦ fixed true at red x (grown query new pair r) l
+            ])
+      by_way Less one _ is =
+          let m = grown query new pair l in
+          same_filled items (node at red x m r) (fixed false at red x m r) (sym (fixed_cells at x false red m r))
+            (it.0, one is, it.2)
+      by_way Equal _ _ is = absurd (grind only (sym it.0 ∙ ap (get_elem? items) is ∙ none))
+      by_way Greater _ two is =
+          let m = grown query new pair r in
+          same_filled items (node at red x l m) (fixed true at red x m l) (sym (fixed_cells at x true red m l))
+            (it.0, it.1, two is)
+
+  -- `mid` has the new node, `after` has the links that the insertion left, and `now` has a black root.
+  pub grown_sound : (cmp : K → K → Ordering) → IsTotalOrder cmp
+      → (nodes : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+      → (new : nodes-Node K V) (mid after now : List (nodes-Node K V)) (top : ℕ)
+      → length nodes < NIL
+      → mid ≡ nodes ++ [ new ]
+      → place NIL (cmp new.key) it.tree ≡ NIL
+      → Grows (cmp new.key) (length nodes) (new.key, new.value) it.tree (links mid) (links after) top
+      → items after ≡ items mid
+      → links now ≡ set (links after) top (dyed false (link_at (links after) top))
+      → items now ≡ items after
+      → (got : Sound cmp now top) × (flat got.tree ≡ inserted (cmp new.key) (new.key, new.value) (flat it.tree))
+  grown_sound cmp order nodes root it new mid after now top fits mid_is absent grows after_items now_links now_items =
+      let t = it.tree in
+      let query = cmp new.key in
+      let pair : K × V = (new.key, new.value) in
+      let u = grown query (length nodes) pair t in
+      let split = split_of cmp query (follows_itself {V = V} cmp order new.key) (flat t) it.ascending in
+      let is_flat : flat (blackened u) ≡ inserted query pair (flat t) =
+        flat_same (blackened u) u (blackened_cells u) ∙ flat_grown query (length nodes) pair t split in
+      let none = outside_items nodes (no_nil (links nodes) t it.linked) in
+      let not_found : found query (flat t) ≡ None =
+        sym (found_place query (items nodes) NIL t none it.filled split) ∙ ap (get_elem? (items nodes)) absent ∙ none in
+      let one_more : length (cells u) ≡ suc (length (cells t)) =
+        sym (flat_length u) ∙ ap length (flat_grown query (length nodes) pair t split)
+        ∙ inserted_length query pair (flat t) not_found ∙ ap suc (flat_length t) in
+      let more : (p : ℕ) → uses p u ≡ same p (length nodes) + uses p t = elim (grew query (length nodes) pair t) [
+        | inl unchanged ↦ let a = unchanged.1 in absurd (omega only (a, one_more))
+        | inr more ↦ more.0
+      ] in
+      let once_t = sound_once cmp nodes root it in
+      let once_u : Once u = λ p. elim (same_or_not p (length nodes)) [
+        | inl is ↦
+          let a = more p in
+          let b = outside (links nodes) t it.linked p
+            (let long = length_map link_of nodes in omega only (is, long)) in
+          let c = ap (same p) (sym is) ∙ same_itself p in
+          omega only (a, b, c)
+        | inr differs ↦
+          let a = more p in let b = once_t p in let c = same_apart p (length nodes) differs in omega only (a, b, c)
+      ] in
+      let long : length now ≡ suc (length nodes) =
+        sym (length_map item_of now) ∙ ap length (now_items ∙ after_items) ∙ length_map item_of mid ∙ ap length mid_is
+        ∙ length-append nodes [ new ] ∙ omega in
+      let mid_filled : Filled (items mid) u =
+        subst (λ e. Filled (items e) u) (sym mid_is)
+          (grown_filled query (items (nodes ++ [ new ])) (length nodes) pair (pushed_item nodes new fits)
+            (outside_items (nodes ++ [ new ])
+              (no_nil (links (nodes ++ [ new ])) t (pushed_linked nodes new fits t it.linked)))
+            t (pushed_filled nodes new fits t it.filled) absent) in
+      let calm = (grown_nearly query (length nodes) pair t it.shape.calm).1 it.shape.black_root in
+      let level = dyed_level it.shape.level.0 u (grown_level query (length nodes) pair it.shape.level.0 t it.shape.level.1) in
+      (record {
+        tree = blackened u;
+        starts = grows.starts ∙ sym (blackened_root u);
+        linked = subst (λ e. Linked e (blackened u))
+            (ap (λ e. set (links after) e (dyed false (link_at (links after) e))) (sym grows.starts) ∙ sym now_links)
+            (dyed_linked (links after) u grows.linked once_u);
+        filled = same_filled (items now) u (blackened u) (sym (blackened_cells u))
+            (subst (λ e. Filled e u) (sym (now_items ∙ after_items)) mid_filled);
+        full = λ p below.
+            let a = same_uses (blackened u) u (blackened_cells u) p in
+            let b = more p in
+            elim (same_or_not p (length nodes)) [
+              | inl is ↦
+                let c = outside (links nodes) t it.linked p
+                  (let long_links = length_map link_of nodes in omega only (is, long_links)) in
+                let d = ap (same p) (sym is) ∙ same_itself p in
+                omega only (a, b, c, d)
+              | inr differs ↦
+                let c = it.full p (omega only (below, long, differs)) in
+                let d = same_apart p (length nodes) differs in omega only (a, b, c, d)
+            ];
+        size = ap length (blackened_cells u) ∙ one_more ∙ ap suc it.size ∙ sym long;
+        shape = record { black_root = blackened_black u; calm = blackened_calm u calm; level = level };
+        ascending = subst (Ascending cmp) (sym is_flat) (inserted_ascending cmp order pair (flat t) it.ascending);
+      }, is_flat)

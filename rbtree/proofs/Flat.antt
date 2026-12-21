@@ -1,0 +1,246 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each function on trees does to the list of their items.
+
+from RattleGenerated.Prelude use
+    [], Bool, List, None, Some, cond, false, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, is_eq
+from native.List use get_elem?, lengths
+from std.List use append-nil, map
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.specs.Links use Filled, items
+from Rattle.rbtree.specs.Trees use
+    flat, Tree, cells, cut, end_item, end_place, fixed, grown, height, joined, leaf, node, place, spliced, unhooked,
+    without_end
+from Rattle.rbtree.specs use found, first, inserted, last, last_or, pick, removed, without_first, without_last
+from Rattle.rbtree.crate.proofs.Balance use max_least
+from Rattle.rbtree.crate.proofs.Lists use
+    After, Before, Split, first_append, found_after, found_before, inserted_after, inserted_at, inserted_before,
+    last_append, removed_after, removed_at, removed_before, split_after, split_before, split_parts,
+    without_first_append, without_last_append
+from Rattle.rbtree.crate.proofs.Moving use spliced_cells
+from Rattle.rbtree.crate.proofs.Reading use map_append
+from Rattle.rbtree.crate.proofs.Shapes use fixed_cells, joined_cells
+from native.List use length-append
+
+mod _ {A : Type 0} where
+  abbrev item : ℕ × A → A
+  item cell = cell.1
+
+  pub flat_node : (at : ℕ) (red : Bool) (x : A) (l r : Tree A) → flat (node at red x l r) ≡ flat l ++ x ∷ flat r
+  flat_node at red x l r = map_append item (cells l) ((at, x) ∷ cells r)
+
+  pub flat_same : (t s : Tree A) → cells t ≡ cells s → flat t ≡ flat s
+  flat_same _ _ is = ap (map item) is
+
+  pub flat_fixed : (at : ℕ) (red : Bool) (x : A) (l r : Tree A) → flat (fixed false at red x l r) ≡ flat l ++ x ∷ flat r
+  flat_fixed at red x l r =
+      flat_same (fixed false at red x l r) (node at red x l r) (fixed_cells at x false red l r) ∙ flat_node at red x l r
+
+  pub flat_fixed_right : (at : ℕ) (red : Bool) (x : A) (l r : Tree A) → flat (fixed true at red x r l) ≡ flat l ++ x ∷ flat r
+  flat_fixed_right at red x l r =
+      flat_same (fixed true at red x r l) (node at red x l r) (fixed_cells at x true red r l) ∙ flat_node at red x l r
+
+  pub flat_joined : (at : ℕ) (red : Bool) (x : A) (part : Tree A × Bool) (r : Tree A)
+      → flat (joined false at red x part r).0 ≡ flat part.0 ++ x ∷ flat r
+  flat_joined at red x part r =
+      flat_same (joined false at red x part r).0 (node at red x part.0 r) (joined_cells at x false red part r)
+      ∙ flat_node at red x part.0 r
+
+  pub flat_joined_right : (at : ℕ) (red : Bool) (x : A) (part : Tree A × Bool) (l : Tree A)
+      → flat (joined true at red x part l).0 ≡ flat l ++ x ∷ flat part.0
+  flat_joined_right at red x part l =
+      flat_same (joined true at red x part l).0 (node at red x l part.0) (joined_cells at x true red part l)
+      ∙ flat_node at red x l part.0
+
+  pub flat_spliced : (red : Bool) (c : Tree A) → flat (spliced red c).0 ≡ flat c
+  flat_spliced red c = flat_same (spliced red c).0 c (spliced_cells red c)
+
+  pub flat_length : (t : Tree A) → length (flat t) ≡ length (cells t)
+  flat_length t = simp (lengths)
+
+  pub height_size : (t : Tree A) → height t ≤ length (cells t)
+  height_size leaf = omega
+  height_size (node at _ x l r) =
+      let one = height_size l in
+      let two = height_size r in
+      let sizes = length-append (cells l) ((at, x) ∷ cells r) in
+      let both = max_least (height l) (height r) (length (cells l) + length (cells r)) (omega only one) (omega only two) in
+      omega only (both, sizes)
+
+  -- ---- The first and the last
+
+  pub first_flat : (t : Tree A) → t ≢ leaf → (other : A) → first (flat t) ≡ Some (end_item other false t)
+  first_flat leaf filled _ = absurd (filled refl)
+  first_flat (node at red x leaf r) _ _ = refl
+  first_flat (node at red x (node b color y l m) r) _ _ =
+      let n = node b color y l m in
+      ap first (flat_node at red x n r ∙ ap (λ e. e ++ x ∷ flat r) (flat_node b color y l m))
+      ∙ first_append (flat l) y (flat m) (x ∷ flat r)
+      ∙ ap first (sym (flat_node b color y l m))
+      ∙ first_flat (node b color y l m) (λ e. grind only e) x
+
+  pub without_first_flat : (t : Tree A) → flat (without_end false t).0 ≡ without_first (flat t)
+  without_first_flat leaf = refl
+  without_first_flat (node at red x leaf r) = flat_spliced red r
+  without_first_flat (node at red x (node b color y l m) r) =
+      let n = node b color y l m in
+      flat_joined at red x (without_end false n) r
+      ∙ ap (λ e. e ++ x ∷ flat r) (without_first_flat (node b color y l m) ∙ ap without_first (flat_node b color y l m))
+      ∙ sym (without_first_append (flat l) y (flat m) (x ∷ flat r))
+      ∙ ap without_first (ap (λ e. e ++ x ∷ flat r) (sym (flat_node b color y l m)) ∙ sym (flat_node at red x n r))
+
+  pub last_flat : (t : Tree A) → t ≢ leaf → (other : A) → last (flat t) ≡ Some (end_item other true t)
+  last_flat leaf filled _ = absurd (filled refl)
+  last_flat (node at red x l leaf) _ _ = ap last (flat_node at red x l leaf) ∙ last_append None (flat l) x []
+  last_flat (node at red x l (node b color y m r)) _ _ =
+      let n = node b color y m r in
+      ap last (flat_node at red x l n)
+      ∙ last_append None (flat l) x (flat n)
+      ∙ ap (last_or (Some x)) (flat_node b color y m r)
+      ∙ last_append (Some x) (flat m) y (flat r)
+      ∙ sym (last_append None (flat m) y (flat r))
+      ∙ ap last (sym (flat_node b color y m r))
+      ∙ last_flat (node b color y m r) (λ e. grind only e) x
+
+  long_tail : (x : A) (m : List A) (y : A) (r : List A) → without_last (x ∷ (m ++ y ∷ r)) ≡ x ∷ without_last (m ++ y ∷ r)
+  long_tail _ [] _ _ = refl
+  long_tail _ (_ ∷ _) _ _ = refl
+
+  pub without_last_flat : (t : Tree A) → flat (without_end true t).0 ≡ without_last (flat t)
+  without_last_flat leaf = refl
+  without_last_flat (node at red x l leaf) =
+      flat_spliced red l
+      ∙ sym (append-nil (flat l))
+      ∙ sym (without_last_append (flat l) x [])
+      ∙ ap without_last (sym (flat_node at red x l leaf))
+  without_last_flat (node at red x l (node b color y m r)) =
+      let n = node b color y m r in
+      flat_joined_right at red x (without_end true n) l
+      ∙ ap (λ e. flat l ++ x ∷ e) (without_last_flat (node b color y m r) ∙ ap without_last (flat_node b color y m r))
+      ∙ ap (λ e. flat l ++ e) (sym (long_tail x (flat m) y (flat r)))
+      ∙ ap (λ e. flat l ++ without_last (x ∷ e)) (sym (flat_node b color y m r))
+      ∙ sym (without_last_append (flat l) x (flat n))
+      ∙ ap without_last (sym (flat_node at red x l n))
+
+  first_rest : (xs : List A) (x : A) → first xs ≡ Some x → xs ≡ x ∷ without_first xs
+  first_rest [] _ is = absurd (grind only is)
+  first_rest (y ∷ ys) x is = ap (λ e. e ∷ ys) (grind only is)
+
+  pub flat_unhooked : (none : ℕ) (red : Bool) (x : A) (l r : Tree A) → flat (unhooked none red x l r).0 ≡ flat l ++ flat r
+  flat_unhooked none red x leaf r = flat_spliced red r
+  flat_unhooked none red x (node a red_a x_a l m) leaf =
+      flat_spliced red (node a red_a x_a l m) ∙ sym (append-nil (flat (node a red_a x_a l m)))
+  flat_unhooked none red x (node a red_a x_a l m) (node b red_b x_b s r) =
+      let n = node a red_a x_a l m in
+      let right = node b red_b x_b s r in
+      flat_joined_right (end_place none false right) red (end_item x false right) (without_end false right) n
+      ∙ ap (λ e. flat n ++ end_item x false right ∷ e) (without_first_flat right)
+      ∙ ap (λ e. flat n ++ e) (sym (first_rest (flat right) (end_item x false right)
+          (first_flat right (λ e. grind only e) x)))
+
+mod _ {K V : Type 0} (query : K → Ordering) where
+  -- The three cases of a search, with what each says of the items on both sides.
+  mod _ (at : ℕ) (red : Bool) (x : K × V) (l r : Tree (K × V)) (split : Split query (flat (node at red x l r))) where
+    whole : Split query (flat l ++ x ∷ flat r)
+    whole = subst (Split query) (flat_node at red x l r) split
+
+    pub split_left : Split query (flat l)
+    split_left = (split_parts query (flat l) (x ∷ flat r) whole).0
+
+    pub split_right : Split query (flat r)
+    split_right = (split_parts query (flat l) (x ∷ flat r) whole).1.1
+
+    pub all_before : query x.0 ≢ Less → Before query (flat l)
+    all_before = split_before query (flat l) x (flat r) whole
+
+    pub all_after : query x.0 ≢ Greater → After query (flat r)
+    all_after = split_after query (flat l) x (flat r) whole
+
+
+  pub flat_grown : (new : ℕ) (pair : K × V) (t : Tree (K × V)) → Split query (flat t)
+      → flat (grown query new pair t) ≡ inserted query pair (flat t)
+  flat_grown _ _ leaf _ = refl
+  flat_grown new pair (node at red x l r) split =
+      by_place (query x.0) refl (flat_grown new pair l (split_left at red x l r split))
+        (flat_grown new pair r (split_right at red x l r split))
+      ∙ ap (inserted query pair) (sym (flat_node at red x l r))
+    where
+      by_place : (place : Ordering) → query x.0 ≡ place
+          → flat (grown query new pair l) ≡ inserted query pair (flat l)
+          → flat (grown query new pair r) ≡ inserted query pair (flat r)
+          → flat {A = K × V} (elim place [
+              | Less ↦ fixed false at red x (grown query new pair l) r
+              | Equal ↦ node at red (x.0, pair.1) l r
+              | Greater ↦ fixed true at red x (grown query new pair r) l
+            ]) ≡ inserted query pair (flat l ++ x ∷ flat r)
+      by_place Less is on_left _ =
+          flat_fixed at red x (grown query new pair l) r
+          ∙ ap (λ e. e ++ x ∷ flat r) on_left
+          ∙ sym (inserted_after query pair (flat l) x (flat r) is)
+      by_place Equal is _ _ =
+          flat_node at red (x.0, pair.1) l r
+          ∙ sym (inserted_at query pair (flat l) x (flat r) (all_before at red x l r split λ no. grind only (is, no)) is)
+      by_place Greater is _ on_right =
+          flat_fixed_right at red x l (grown query new pair r)
+          ∙ ap (λ e. flat l ++ x ∷ e) on_right
+          ∙ ap (λ e. flat l ++ pick e (pair ∷ x ∷ flat r) ((x.0, pair.1) ∷ flat r) (x ∷ inserted query pair (flat r))) (sym is)
+          ∙ sym (inserted_before query pair (flat l) (x ∷ flat r) (all_before at red x l r split λ no. grind only (is, no)))
+
+  pub flat_cut : (none : ℕ) (t : Tree (K × V)) → Split query (flat t)
+      → flat (cut none query t).0 ≡ removed query (flat t)
+  flat_cut _ leaf _ = refl
+  flat_cut none (node at red x l r) split =
+      by_place (query x.0) refl (flat_cut none l (split_left at red x l r split))
+        (flat_cut none r (split_right at red x l r split))
+      ∙ ap (removed query) (sym (flat_node at red x l r))
+    where
+      by_place : (place : Ordering) → query x.0 ≡ place
+          → flat (cut none query l).0 ≡ removed query (flat l)
+          → flat (cut none query r).0 ≡ removed query (flat r)
+          → (let got : Tree (K × V) × Bool = elim place [
+                | Less ↦ joined false at red x (cut none query l) r
+                | Equal ↦ unhooked none red x l r
+                | Greater ↦ joined true at red x (cut none query r) l
+              ] in
+            flat got.0) ≡ removed query (flat l ++ x ∷ flat r)
+      by_place Less is on_left _ =
+          flat_joined at red x (cut none query l) r
+          ∙ ap (λ e. e ++ x ∷ flat r) on_left
+          ∙ sym (removed_after query (flat l) (x ∷ flat r) (is, all_after at red x l r split λ no. grind only (is, no)))
+      by_place Equal is _ _ =
+          flat_unhooked none red x l r
+          ∙ sym (removed_at query (flat l) x (flat r) (all_before at red x l r split λ no. grind only (is, no)) is)
+      by_place Greater is _ on_right =
+          flat_joined_right at red x (cut none query r) l
+          ∙ ap (λ e. flat l ++ x ∷ e) on_right
+          ∙ ap (λ e. flat l ++ cond (is_eq e) (flat r) (x ∷ removed query (flat r))) (sym is)
+          ∙ sym (removed_before query (flat l) (x ∷ flat r) (all_before at red x l r split λ no. grind only (is, no)))
+
+  -- A search ends at the place of the pair that is sought.
+  pub found_place : (items : List (K × V)) (none : ℕ) (t : Tree (K × V)) → get_elem? items none ≡ None
+      → Filled items t → Split query (flat t)
+      → get_elem? items (place none query t) ≡ found query (flat t)
+  found_place _ _ leaf outside _ _ = outside
+  found_place items none (node at red x l r) outside filled split =
+      by_place (query x.0) refl (found_place items none l outside filled.1 (split_left at red x l r split))
+        (found_place items none r outside filled.2 (split_right at red x l r split))
+      ∙ ap (found query) (sym (flat_node at red x l r))
+    where
+      by_place : (way : Ordering) → query x.0 ≡ way
+          → get_elem? items (place none query l) ≡ found query (flat l)
+          → get_elem? items (place none query r) ≡ found query (flat r)
+          → get_elem? items (elim way [ Less ↦ place none query l | Equal ↦ at | Greater ↦ place none query r ])
+            ≡ found query (flat l ++ x ∷ flat r)
+      by_place Less is on_left _ =
+          on_left
+          ∙ sym (found_after query (flat l) (x ∷ flat r) (is, all_after at red x l r split λ no. grind only (is, no)))
+      by_place Equal is _ _ =
+          filled.0
+          ∙ ap (λ e. cond (is_eq e) (Some x) (found query (flat r))) (sym is)
+          ∙ sym (found_before query (flat l) (x ∷ flat r) (all_before at red x l r split λ no. grind only (is, no)))
+      by_place Greater is _ on_right =
+          on_right
+          ∙ ap (λ e. cond (is_eq e) (Some x) (found query (flat r))) (sym is)
+          ∙ sym (found_before query (flat l) (x ∷ flat r) (all_before at red x l r split λ no. grind only (is, no)))

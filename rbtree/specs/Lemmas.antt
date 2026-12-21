@@ -1,0 +1,126 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws for callers: what a look-up finds after a change, and what stays true of every pair.
+
+from Rattle.core.specs.Lemmas.Traits.Cmp use flipped
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering, is_eq
+from Rattle.rbtree.specs use Ascending, Each, found, inserted, pick, removed, value_of
+from Rattle.rbtree.specs.Walks use kept
+from std.Bool use Bool, cond, false, true
+from std.List use [], List, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} (query : K → Ordering) where
+  -- What a look-up finds has the key that was sought, and is one of the pairs.
+  pub each_found : (P : K × V → Type 0) (list : List (K × V)) → Each P list → (pair : K × V) → found query list ≡ some pair
+      → (query pair.0 ≡ Equal) × P pair
+  each_found P [] _ pair is = absurd (grind only is)
+  each_found P (x ∷ rest) all pair is = by_place (query x.0) refl is (each_found P rest all.1 pair)
+    where
+      by_place : (r : Ordering) → query x.0 ≡ r → cond (is_eq r) (some x) (found query rest) ≡ some pair
+          → (found query rest ≡ some pair → (query pair.0 ≡ Equal) × P pair) → (query pair.0 ≡ Equal) × P pair
+      by_place Less _ is later = later is
+      by_place Equal here now _ =
+          let same : x ≡ pair = grind only now in
+          (ap (λ (e : K × V). query e.0) (sym same) ∙ here, subst P same all.0)
+      by_place Greater _ is later = later is
+
+  -- If the key is there, `insert` keeps the stored one, so `P` has to hold of any equal key with the new value.
+  pub each_inserted : (P : K × V → Type 0) (new : K × V) (list : List (K × V)) → P new
+      → ((key : K) → query key ≡ Equal → P (key, new.1)) → Each P list → Each P (inserted query new list)
+  each_inserted P new [] here _ _ = (here, tt)
+  each_inserted P new (x ∷ rest) here same all = by_place (query x.0) refl (each_inserted P new rest here same all.1)
+    where
+      by_place : (r : Ordering) → query x.0 ≡ r → Each P (inserted query new rest)
+          → Each P (pick r (new ∷ x ∷ rest) ((x.0, new.1) ∷ rest) (x ∷ inserted query new rest))
+      by_place Less _ _ = (here, (all.0, all.1))
+      by_place Equal is _ = (same x.0 is, all.1)
+      by_place Greater _ later = (all.0, later)
+
+  pub each_removed : (P : K × V → Type 0) (list : List (K × V)) → Each P list → Each P (removed query list)
+  each_removed _ [] _ = tt
+  each_removed P (x ∷ rest) all = by_test (is_eq (query x.0)) (each_removed P rest all.1)
+    where
+      by_test : (t : Bool) → Each P (removed query rest) → Each P (cond t rest (x ∷ removed query rest))
+      by_test true _ = all.1
+      by_test false later = (all.0, later)
+
+  -- After `insert`, the key has this value.
+  pub found_inserted : (new : K × V) (list : List (K × V)) → query new.0 ≡ Equal → value_of (found query (inserted query new list)) ≡ some new.1
+  found_inserted new [] is = ap (λ e. value_of (cond (is_eq e) (some new) none)) is
+  found_inserted new (x ∷ rest) is = by_place (query x.0) refl (found_inserted new rest is)
+    where
+      by_place : (r : Ordering) → query x.0 ≡ r → value_of (found query (inserted query new rest)) ≡ some new.1
+          → value_of (found query (pick r (new ∷ x ∷ rest) ((x.0, new.1) ∷ rest) (x ∷ inserted query new rest))) ≡ some new.1
+      by_place Less _ _ = ap (λ e. value_of (cond (is_eq e) (some new) (found query (x ∷ rest)))) is
+      by_place Equal here _ = ap (λ e. value_of (cond (is_eq e) (some (x.0, new.1)) (found query rest))) here
+      by_place Greater here later =
+          ap (λ e. value_of (cond (is_eq e) (some x) (found query (inserted query new rest)))) here ∙ later
+
+  mod _ (other : K → Ordering) (apart : (key : K) → query key ≡ Equal → other key ≢ Equal) where
+    passed : (x : K × V) (rest : List (K × V)) → other x.0 ≢ Equal → found other (x ∷ rest) ≡ found other rest
+    passed x rest differs = by_place (other x.0) refl
+      where
+        by_place : (r : Ordering) → other x.0 ≡ r → cond (is_eq r) (some x) (found other rest) ≡ found other rest
+        by_place Less _ = refl
+        by_place Equal is = absurd (differs is)
+        by_place Greater _ = refl
+
+    -- A look-up for another key finds what it found before.
+    pub other_inserted : (new : K × V) (list : List (K × V)) → query new.0 ≡ Equal
+        → found other (inserted query new list) ≡ found other list
+    other_inserted new [] is = passed new [] (apart new.0 is)
+    other_inserted new (x ∷ rest) is = by_place (query x.0) refl (other_inserted new rest is)
+      where
+        by_place : (r : Ordering) → query x.0 ≡ r → found other (inserted query new rest) ≡ found other rest
+            → found other (pick r (new ∷ x ∷ rest) ((x.0, new.1) ∷ rest) (x ∷ inserted query new rest)) ≡ found other (x ∷ rest)
+        by_place Less _ _ = passed new (x ∷ rest) (apart new.0 is)
+        by_place Equal here _ = passed (x.0, new.1) rest (apart x.0 here) ∙ sym (passed x rest (apart x.0 here))
+        by_place Greater _ later = ap (cond (is_eq (other x.0)) (some x)) later
+
+    pub other_removed : (list : List (K × V)) → found other (removed query list) ≡ found other list
+    other_removed [] = refl
+    other_removed (x ∷ rest) = by_place (query x.0) refl (other_removed rest)
+      where
+        by_place : (r : Ordering) → query x.0 ≡ r → found other (removed query rest) ≡ found other rest
+            → found other (cond (is_eq r) rest (x ∷ removed query rest)) ≡ found other (x ∷ rest)
+        by_place Less _ later = ap (cond (is_eq (other x.0)) (some x)) later
+        by_place Equal here _ = sym (passed x rest (apart x.0 here))
+        by_place Greater _ later = ap (cond (is_eq (other x.0)) (some x)) later
+
+-- Two keys that differ make two such queries.
+pub apart_of : {K : Type 0} (cmp : K → K → Ordering) → IsTotalOrder cmp → (one two : K) → cmp one two ≢ Equal
+    → (key : K) → cmp one key ≡ Equal → cmp two key ≢ Equal
+apart_of _ order one two differs key is other = differs (order.congr one key two is ∙ flipped order other)
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (order : IsTotalOrder cmp) where
+  absent : (key : K) (x : K × V) (rest : List (K × V)) → cmp key x.0 ≡ Equal → Each (λ later. cmp x.0 later.0 ≡ Less) rest
+      → found (cmp key) rest ≡ none
+  absent _ _ [] _ _ = refl
+  absent key x (y ∷ rest) is later =
+      ap (λ e. cond (is_eq e) (some y) (found (cmp key) rest)) (order.congr key x.0 y.0 is ∙ later.0) ∙ absent key x rest is later.1
+
+  -- After `remove`, the key isn't there. This needs `Ascending`, which `len` gives.
+  pub found_removed : (key : K) (list : List (K × V)) → Ascending cmp list → found (cmp key) (removed (cmp key) list) ≡ none
+  found_removed _ [] _ = refl
+  found_removed key (x ∷ rest) all = by_place (cmp key x.0) refl (found_removed key rest all.1)
+    where
+      by_place : (r : Ordering) → cmp key x.0 ≡ r → found (cmp key) (removed (cmp key) rest) ≡ none
+          → found (cmp key) (cond (is_eq r) rest (x ∷ removed (cmp key) rest)) ≡ none
+      by_place Less is later = ap (λ e. cond (is_eq e) (some x) (found (cmp key) (removed (cmp key) rest))) is ∙ later
+      by_place Equal is _ = absent key x rest is all.0
+      by_place Greater is later = ap (λ e. cond (is_eq e) (some x) (found (cmp key) (removed (cmp key) rest))) is ∙ later
+
+-- What `range` gives passes the test, and is among the pairs.
+pub each_kept : {A : Type 0} (P : A → Type 0) (test : A → Bool) (list : List A) → Each P list
+    → Each (λ x. (test x ≡ true) × P x) (kept test list)
+each_kept _ _ [] _ = tt
+each_kept P test (x ∷ rest) all = by_test (test x) refl (each_kept P test rest all.1)
+  where
+    by_test : (t : Bool) → test x ≡ t → Each (λ x. (test x ≡ true) × P x) (kept test rest)
+        → Each (λ x. (test x ≡ true) × P x) (cond t (x ∷ kept test rest) (kept test rest))
+    by_test true is later = ((is, all.0), later)
+    by_test false _ later = later

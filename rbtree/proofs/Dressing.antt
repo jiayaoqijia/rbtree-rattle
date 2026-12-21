@@ -1,0 +1,196 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A new value under a key that is there changes one item, and neither the links nor the shape.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, cond, inl, inr, length, refl, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, is_eq
+from native.List use get_elem?, get_elem?-eq-none, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link, nodes-Node
+from Rattle.rbtree.specs.Links use Filled, Linked, item_of, items, link_of, links, root_of, same, uses
+from Rattle.rbtree.specs.Trees use flat, Calm, Level, Tree, cells, is_red, leaf, node, place
+from Rattle.rbtree.specs use Ascending, Sound, changed
+from Rattle.rbtree.crate.proofs.Balance use level_node, node_level
+from Rattle.rbtree.crate.proofs.Closing use past_end, sound_once
+from Rattle.rbtree.crate.proofs.Flat use all_after, all_before, flat_node, split_left, split_right
+from Rattle.rbtree.crate.proofs.Lists use
+    Follows, Split, changed_after, changed_ascending, changed_at, changed_before, split_of
+from Rattle.rbtree.crate.proofs.Mending use no_nil, same_itself
+from Rattle.rbtree.crate.proofs.Places use cells_length, place_used
+from Rattle.rbtree.crate.proofs.Reading use at_map, length_map, map_set, mapped, set_itself
+from native.List use length-set
+
+-- Two trees with the same places, colours and links.
+record Alike {A : Type 0} (t s : Tree A) : Type 0 where
+  root : root_of s ≡ root_of t
+  red : is_red s ≡ is_red t
+  calm : Calm t → Calm s
+  level : (h : ℕ) → Level h t → Level h s
+  linked : (all : List nodes-Link) → Linked all t → Linked all s
+  used : (p : ℕ) → uses p s ≡ uses p t
+  size : length (cells s) ≡ length (cells t)
+
+mod _ {A : Type 0} where
+  alike_same : (t : Tree A) → Alike t t
+  alike_same _ = record {
+    root = refl; red = refl; calm = λ it. it; level = λ _ it. it; linked = λ _ it. it; used = λ _. refl; size = refl;
+  }
+
+  alike_node : (at : ℕ) (red : Bool) (x y : A) (l l' r r' : Tree A) → Alike l l' → Alike r r'
+      → Alike (node at red x l r) (node at red y l' r')
+  alike_node at red x y l l' r r' one two = record {
+    root = refl;
+    red = refl;
+    calm = λ it. (λ is. (one.red ∙ (it.0 is).0, two.red ∙ (it.0 is).1), one.calm it.1, two.calm it.2);
+    level = λ h it.
+        let (k, is, a, b) = level_node h at red x l r it in
+        subst (λ e. Level e (node at red y l' r')) (sym is) (node_level k at red y l' r' (one.level k a) (two.level k b));
+    linked = λ all it.
+        (it.0
+            ∙ ap (λ e. Some (record { left = e; right = root_of r; red = red })) (sym one.root)
+            ∙ ap (λ e. Some (record { left = root_of l'; right = e; red = red })) (sym two.root),
+          one.linked all it.1, two.linked all it.2);
+    used = λ p. let a = one.used p in let b = two.used p in omega only (a, b);
+    size =
+        let a = one.size in
+        let b = two.size in
+        let c = cells_length at red x l r in
+        let d = cells_length at red y l' r' in
+        omega only (a, b, c, d);
+  }
+
+mod _ {K V : Type 0} (query : K → Ordering) (value : V) where
+  abbrev dress : Ordering → (at : ℕ) (red : Bool) (x : K × V) (l r l' r' : Tree (K × V)) → Tree (K × V)
+  dress Less at red x l r l' r' = node at red x l' r
+  dress Equal at red x l r l' r' = node at red (x.0, value) l r
+  dress Greater at red x l r l' r' = node at red x l r'
+
+  abbrev dressed : Tree (K × V) → Tree (K × V)
+  dressed leaf = leaf
+  dressed (node at red x l r) = dress (query x.0) at red x l r (dressed l) (dressed r)
+
+  alike : (t : Tree (K × V)) → Alike t (dressed t)
+  alike leaf = alike_same leaf
+  alike (node at red x l r) = by_way (query x.0) (alike l) (alike r)
+    where
+      by_way : (way : Ordering) → Alike l (dressed l) → Alike r (dressed r)
+          → Alike (node at red x l r) (dress way at red x l r (dressed l) (dressed r))
+      by_way Less one _ = alike_node at red x x l (dressed l) r r one (alike_same r)
+      by_way Equal _ _ = alike_node at red x (x.0, value) l l r r (alike_same l) (alike_same r)
+      by_way Greater _ two = alike_node at red x x l l r (dressed r) (alike_same l) two
+
+  dressed_flat : (t : Tree (K × V)) → Split query (flat t) → flat (dressed t) ≡ changed query value (flat t)
+  dressed_flat leaf _ = refl
+  dressed_flat (node at red x l r) split =
+      by_way (query x.0) refl (dressed_flat l (split_left query at red x l r split))
+        (dressed_flat r (split_right query at red x l r split))
+      ∙ ap (changed query value) (sym (flat_node at red x l r))
+    where
+      by_way : (way : Ordering) → query x.0 ≡ way
+          → flat (dressed l) ≡ changed query value (flat l) → flat (dressed r) ≡ changed query value (flat r)
+          → flat (dress way at red x l r (dressed l) (dressed r)) ≡ changed query value (flat l ++ x ∷ flat r)
+      by_way Less is one _ =
+          let after = all_after query at red x l r split (λ e. grind only (is, e)) in
+          flat_node at red x (dressed l) r ∙ ap (λ e. e ++ x ∷ flat r) one
+          ∙ sym (changed_after query value (flat l) (x ∷ flat r) (is, after))
+      by_way Equal is _ _ =
+          let before = all_before query at red x l r split (λ e. grind only (is, e)) in
+          flat_node at red (x.0, value) l r ∙ sym (changed_at query value (flat l) x (flat r) before is)
+      by_way Greater is _ two =
+          let before = all_before query at red x l r split (λ e. grind only (is, e)) in
+          flat_node at red x l (dressed r) ∙ ap (λ e. flat l ++ x ∷ e) two
+          ∙ ap (λ e. flat l ++ cond (is_eq e) ((x.0, value) ∷ flat r) (x ∷ changed query value (flat r))) (sym is)
+          ∙ sym (changed_before query value (flat l) (x ∷ flat r) before)
+
+  set_filled : (items : List (K × V)) (p : ℕ) (z : K × V) (t : Tree (K × V)) → uses p t ≡ 0 → Filled items t → Filled (set items p z) t
+  set_filled _ _ _ leaf _ _ = tt
+  set_filled items p z (node at _ x l r) unused it =
+      let differs : at ≢ p = λ e. let a = ap (same p) e in let b = same_itself p in absurd (omega only (a, b, unused)) in
+      (at_set_other items p at z differs ∙ it.0, set_filled items p z l (omega only unused) it.1,
+        set_filled items p z r (omega only unused) it.2)
+
+  dressed_filled : (items : List (K × V)) (none p : ℕ) (y : K × V) → get_elem? items none ≡ None → get_elem? items p ≡ Some y
+      → (t : Tree (K × V)) → Filled items t → ((q : ℕ) → uses q t ≤ 1) → place none query t ≡ p
+      → Filled (set items p (y.0, value)) (dressed t)
+  dressed_filled _ _ _ _ _ _ leaf _ _ _ = tt
+  dressed_filled items none p y outside there (node at red x l r) it once here =
+      by_way (query x.0) (dressed_filled items none p y outside there l it.1 λ q. let a = once q in omega only a)
+        (dressed_filled items none p y outside there r it.2 λ q. let a = once q in omega only a) here
+    where
+      real : p ≢ none
+      real e = grind only (sym there ∙ ap (get_elem? items) e ∙ outside)
+
+      used : (t : Tree (K × V)) → place none query t ≡ p → 1 ≤ uses p t
+      used t is = elim (place_used query none t) [
+        | inl absent ↦ absurd (real (sym is ∙ absent))
+        | inr there ↦ subst (λ e. 1 ≤ uses e t) is there
+      ]
+
+      z : K × V
+      z = (y.0, value)
+
+      by_way : (way : Ordering) → (place none query l ≡ p → Filled (set items p (y.0, value)) (dressed l))
+          → (place none query r ≡ p → Filled (set items p (y.0, value)) (dressed r))
+          → elim way as (λ _. ℕ) [ Less ↦ place none query l | Equal ↦ at | Greater ↦ place none query r ] ≡ p
+          → Filled (set items p (y.0, value)) (dress way at red x l r (dressed l) (dressed r))
+      by_way Less one _ is =
+          let below = used l is in
+          let only_one = once p in
+          let differs : at ≢ p = λ e. let a = ap (same p) e in let b = same_itself p in absurd (omega only (a, b, below, only_one)) in
+          (at_set_other items p at z differs ∙ it.0, one is, set_filled items p z r (omega only (below, only_one)) it.2)
+      by_way Equal _ _ is =
+          let same_item : x ≡ y = grind only (sym it.0 ∙ ap (get_elem? items) is ∙ there) in
+          let only_one = once p in
+          let one = ap (same p) is ∙ same_itself p in
+          (ap (get_elem? (set items p z)) is ∙ at_set_same items p z (at_bound items p there)
+              ∙ ap (λ (e : K × V). Some (e.0, value)) (sym same_item),
+            set_filled items p z l (omega only (one, only_one)) it.1, set_filled items p z r (omega only (one, only_one)) it.2)
+      by_way Greater _ two is =
+          let below = used r is in
+          let only_one = once p in
+          let differs : at ≢ p = λ e. let a = ap (same p) e in let b = same_itself p in absurd (omega only (a, b, below, only_one)) in
+          (at_set_other items p at z differs ∙ it.0, set_filled items p z l (omega only (below, only_one)) it.1, two is)
+
+  -- The nodes after a write to one value.
+  pub dressed_sound : (cmp : K → K → Ordering) (nodes : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+      → Follows {V = V} cmp query → (at : ℕ) → at ≡ place NIL query it.tree
+      → {n : nodes-Node K V} → get_elem? nodes at ≡ Some n
+      → (now : Sound cmp (set nodes at (record { key = n.key; value = value; link = n.link })) root)
+        × (flat now.tree ≡ changed query value (flat it.tree))
+  dressed_sound cmp nodes root it follows at at_is {n} there =
+      let t = it.tree in
+      let after = set nodes at (record { key = n.key; value = value; link = n.link }) in
+      let same = alike t in
+      let split = split_of cmp query follows (flat t) it.ascending in
+      let is_flat = dressed_flat t split in
+      let long = length-set nodes at (record { key = n.key; value = value; link = n.link }) in
+      let links_same : links after ≡ links nodes =
+        map_set link_of nodes at (record { key = n.key; value = value; link = n.link })
+        ∙ set_itself (links nodes) at (at_map link_of nodes at ∙ ap (mapped link_of) there) in
+      let item_at : get_elem? (items nodes) at ≡ Some (n.key, n.value) =
+        at_map item_of nodes at ∙ ap (mapped item_of) there in
+      let nodes_long = length_map item_of nodes in
+      let links_long = length_map link_of nodes in
+      let past = past_end (links nodes) NIL (no_nil (links nodes) t it.linked) in
+      let outside_ : get_elem? (items nodes) NIL ≡ None =
+        get_elem?-eq-none (items nodes) (omega only (past, nodes_long, links_long)) in
+      (record {
+        tree = dressed t;
+        starts = it.starts ∙ sym same.root;
+        linked = subst (λ e. Linked e (dressed t)) (sym links_same) (same.linked (links nodes) it.linked);
+        filled = subst (λ e. Filled e (dressed t))
+            (sym (map_set item_of nodes at (record { key = n.key; value = value; link = n.link })))
+            (dressed_filled (items nodes) NIL at (n.key, n.value) outside_ item_at t it.filled (sound_once cmp nodes root it)
+              (sym at_is));
+        full = λ p below. same.used p ∙ it.full p (omega only (below, long));
+        size = same.size ∙ it.size ∙ sym long;
+        shape = record {
+          black_root = same.red ∙ it.shape.black_root;
+          calm = same.calm it.shape.calm;
+          level = (it.shape.level.0, same.level it.shape.level.0 it.shape.level.1);
+        };
+        ascending = subst (Ascending cmp) (sym is_flat) (changed_ascending cmp query value (flat t) it.ascending);
+      }, is_flat)

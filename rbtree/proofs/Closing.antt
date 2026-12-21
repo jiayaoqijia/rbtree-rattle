@@ -1,0 +1,283 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The last node moves into the gap: the tree is the same but for one place.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    [], List, None, Some, cond, eqb, false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, same_or_not
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering
+from native.List use get_elem?, get_elem?-eq-none
+from std.List use map
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link, nodes-Node
+from Rattle.rbtree.specs.Links use
+    Pointed, moved, moved_place, IsTree, Filled, Linked, Once, item_of, items, link_of, links, pairs, root_of, same,
+    uses
+from Rattle.rbtree.specs.Trees use flat, Calm, Level, RedBlack, Tree, cells, height, is_red, leaf, node, place
+from Rattle.alloc.specs.Vec use SwapRemoves
+from Rattle.core.specs.Lemmas.Traits.Cmp use equals_itself, flipped
+from Rattle.rbtree.specs use Ascending, Each, Sound
+from Rattle.rbtree.crate.proofs.Flat use flat_length, flat_node, height_size
+from Rattle.rbtree.crate.proofs.Lists use ascending_parts, each_parts
+from Rattle.rbtree.crate.proofs.Mending use same_apart, same_itself
+from Rattle.rbtree.crate.proofs.Places use outside, pairs_are
+from Rattle.rbtree.crate.proofs.Reading use at_map, length_map, mapped
+from Rattle.rbtree.crate.proofs.Walking use last_place, other_place
+
+mod _ {A : Type 0} where
+  -- Each place of the new list, from the old one.
+  taken : (old new : List A) (gap last : ℕ) → last ≡ length new → SwapRemoves old gap new → gap ≤ last
+      → (p : ℕ) → p ≢ gap → p ≤ last → get_elem? new (moved_place last gap p) ≡ get_elem? old p
+  taken old new gap last last_is swaps within p not_gap below = elim (same_or_not p last) [
+    | inl is ↦
+      let not_last : gap ≢ last = λ e. not_gap (is ∙ sym e) in
+      let there : gap < length new = omega only (last_is, within, not_last) in
+      let choice : cond (eqb gap gap) (length new) gap ≡ last = grind only last_is in
+      ap (λ e. get_elem? new (moved_place last gap e)) is
+      ∙ ap (get_elem? new) (last_place last gap)
+      ∙ swaps.1 gap there
+      ∙ ap (get_elem? old) choice
+      ∙ ap (get_elem? old) (sym is)
+    | inr differs ↦
+      let there : p < length new = omega only (last_is, below, differs) in
+      let choice : cond (eqb p gap) (length new) p ≡ p = grind only not_gap in
+      ap (get_elem? new) (other_place last gap p differs) ∙ swaps.1 p there ∙ ap (get_elem? old) choice
+  ]
+
+mod _ {A : Type 0} where
+  moved_red : (last gap : ℕ) (t : Tree A) → is_red (moved last gap t) ≡ is_red t
+  moved_red _ _ leaf = refl
+  moved_red _ _ (node _ _ _ _ _) = refl
+
+  moved_calm : (last gap : ℕ) (t : Tree A) → Calm t → Calm (moved last gap t)
+  moved_calm _ _ leaf it = it
+  moved_calm last gap (node _ red _ l r) it =
+      (λ is. (moved_red last gap l ∙ (it.0 is).0, moved_red last gap r ∙ (it.0 is).1),
+        moved_calm last gap l it.1, moved_calm last gap r it.2)
+
+  moved_level : (last gap h : ℕ) (t : Tree A) → Level h t → Level h (moved last gap t)
+  moved_level _ _ _ leaf it = it
+  moved_level last gap h (node _ true _ l r) it = (moved_level last gap h l it.0, moved_level last gap h r it.1)
+  moved_level _ _ zero (node _ false _ _ _) it = absurd it
+  moved_level last gap (suc h) (node _ false _ l r) it = (moved_level last gap h l it.0, moved_level last gap h r it.1)
+
+  pub moved_shape : (last gap : ℕ) (t : Tree A) → RedBlack t → RedBlack (moved last gap t)
+  moved_shape last gap t it = record {
+    black_root = moved_red last gap t ∙ it.black_root;
+    calm = moved_calm last gap t it.calm;
+    level = let (h, level) = it.level in (h, moved_level last gap h t level);
+  }
+
+  pub moved_flat : (last gap : ℕ) (t : Tree A) → flat (moved last gap t) ≡ flat t
+  moved_flat _ _ leaf = refl
+  moved_flat last gap (node at red x l r) =
+      flat_node (moved_place last gap at) red x (moved last gap l) (moved last gap r)
+      ∙ ap (λ e. e ++ x ∷ flat (moved last gap r)) (moved_flat last gap l)
+      ∙ ap (λ e. flat l ++ x ∷ e) (moved_flat last gap r)
+      ∙ sym (flat_node at red x l r)
+
+  pub moved_root : (last gap : ℕ) (t : Tree A) → last ≢ NIL → root_of (moved last gap t) ≡ moved_place last gap (root_of t)
+  moved_root last gap leaf real = sym (other_place last gap NIL λ e. real (sym e))
+  moved_root _ _ (node _ _ _ _ _) _ = refl
+
+  moved_itself : (last : ℕ) (t : Tree A) (p : ℕ) → uses p (moved last last t) ≡ uses p t
+  moved_itself _ leaf _ = refl
+  moved_itself last (node at _ _ l r) p =
+      let one = moved_itself last l p in
+      let two = moved_itself last r p in
+      let here : moved_place last last at ≡ at = grind in
+      let same_here = ap (same p) here in
+      omega only (one, two, same_here)
+
+  moved_gap : (last gap : ℕ) → gap ≢ last → (t : Tree A) → uses gap (moved last gap t) ≡ uses gap t + uses last t
+  moved_gap _ _ _ leaf = refl
+  moved_gap last gap differs (node at _ _ l r) =
+      let one = moved_gap last gap differs l in
+      let two = moved_gap last gap differs r in
+      let here : same gap (moved_place last gap at) ≡ same gap at + same last at = grind in
+      omega only (one, two, here)
+
+  moved_else : (last gap p : ℕ) → p ≢ gap → p ≢ last → (t : Tree A) → uses p (moved last gap t) ≡ uses p t
+  moved_else _ _ _ _ _ leaf = refl
+  moved_else last gap p not_gap not_last (node at _ _ l r) =
+      let one = moved_else last gap p not_gap not_last l in
+      let two = moved_else last gap p not_gap not_last r in
+      let here : same p (moved_place last gap at) ≡ same p at = grind in
+      omega only (one, two, here)
+
+  pub moved_full : (last gap : ℕ) (t : Tree A) → gap ≤ last → ((p : ℕ) → p ≤ last → p ≢ gap → uses p t ≡ 1) → uses gap t ≡ 0
+      → (p : ℕ) → p < last → uses p (moved last gap t) ≡ 1
+  moved_full last gap t within full free p below = elim (same_or_not gap last) [
+    | inl is ↦
+      let not_gap : p ≢ gap = λ e. absurd (omega only (is, e, below)) in
+      ap (λ e. uses p (moved last e t)) is ∙ moved_itself last t p ∙ full p (omega only below) not_gap
+    | inr differs ↦ elim (same_or_not p gap) [
+      | inl is ↦
+        let one = full last omega (λ e. differs (sym e)) in
+        let two = moved_gap last gap differs t in
+        let three = ap (λ e. uses e (moved last gap t)) is in omega only (one, two, three, free)
+      | inr not_gap ↦
+        moved_else last gap p not_gap (λ e. absurd (omega only (e, below))) t ∙ full p (omega only below) not_gap
+    ]
+  ]
+
+  -- ---- What the vector holds afterwards
+
+  filled_after : (old new : List A) (gap last : ℕ) → last ≡ length new → SwapRemoves old gap new → gap ≤ last
+      → (t : Tree A) → Filled old t → uses gap t ≡ 0 → Filled new (moved last gap t)
+  filled_after _ _ _ _ _ _ _ leaf _ _ = tt
+  filled_after old new gap last last_is swaps within (node at _ x l r) it free =
+      let not_gap : at ≢ gap = λ e. let a = ap (same gap) e in let b = same_itself gap in absurd (omega only (a, b, free)) in
+      let below = at_bound old at it.0 in
+      let sizes = swaps.0 in
+      (taken old new gap last last_is swaps within at not_gap (omega only (below, sizes, last_is)) ∙ it.0,
+        filled_after old new gap last last_is swaps within l it.1 (omega only free),
+        filled_after old new gap last last_is swaps within r it.2 (omega only free))
+
+  linked_after : (old new : List nodes-Link) (gap last : ℕ) → last ≡ length new → SwapRemoves old gap new → gap ≤ last
+      → last ≢ NIL → get_elem? new NIL ≡ None
+      → (t : Tree A) → Pointed last gap old t → uses gap t ≡ 0 → Linked new (moved last gap t)
+  linked_after _ _ _ _ _ _ _ _ ends leaf _ _ = ends
+  linked_after old new gap last last_is swaps within real ends (node at red x l r) it free =
+      let not_gap : at ≢ gap = λ e. let a = ap (same gap) e in let b = same_itself gap in absurd (omega only (a, b, free)) in
+      let below = at_bound old at it.0 in
+      let sizes = swaps.0 in
+      (taken old new gap last last_is swaps within at not_gap (omega only (below, sizes, last_is))
+          ∙ it.0
+          ∙ ap (λ e. Some (record { left = e; right = moved_place last gap (root_of r); red = red })) (sym (moved_root last gap l real))
+          ∙ ap (λ e. Some (record { left = root_of (moved last gap l); right = e; red = red })) (sym (moved_root last gap r real)),
+        linked_after old new gap last last_is swaps within real ends l it.1 (omega only free),
+        linked_after old new gap last last_is swaps within real ends r it.2 (omega only free))
+
+mod _ {A B : Type 0} (f : A → B) where
+  pub swaps_mapped : (old : List A) (gap : ℕ) (new : List A) → SwapRemoves old gap new
+      → SwapRemoves (map f old) gap (map f new)
+  swaps_mapped old gap new it =
+      let a = length_map f old in
+      let b = length_map f new in
+      (omega only (a, b, it.0),
+        λ i below.
+          at_map f new i
+          ∙ ap (mapped f) (it.1 i (omega only (b, below)))
+          ∙ ap (λ n. mapped f (get_elem? old (cond (eqb i gap) n i))) (sym b)
+          ∙ sym (at_map f old (cond (eqb i gap) (length (map f new)) i)))
+
+-- A key is where a search for it ends.
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (order : IsTotalOrder cmp) where
+  each_filled : (items : List (K × V)) {P : K × V → Type 0} (t : Tree (K × V)) → Filled items t → Each P (flat t)
+      → (p : ℕ) {x : K × V} → get_elem? items p ≡ Some x → 1 ≤ uses p t → P x
+  each_filled _ leaf _ _ _ _ none = absurd (omega only none)
+  each_filled items {P} (node at red y l r) filled each p {x} is used =
+      let both = each_parts (flat l) (y ∷ flat r) (subst (Each P) (flat_node at red y l r) each) in
+      elim (same_or_not p at) [
+        | inl here ↦ subst P (grind only (sym filled.0 ∙ ap (get_elem? items) (sym here) ∙ is)) both.1.0
+        | inr differs ↦
+          let apart_ = same_apart p at differs in
+          let which : (1 ≤ uses p l) ⊎ (1 ≤ uses p r) = omega only (apart_, used) in
+          elim which [
+            | inl on_left ↦ each_filled items {P = P} l filled.1 both.0 p is on_left
+            | inr on_right ↦ each_filled items {P = P} r filled.2 both.1.1 p is on_right
+          ]
+      ]
+
+  pub place_finds : (items : List (K × V)) (none : ℕ) (t : Tree (K × V)) → Filled items t → Ascending cmp (flat t)
+      → (p : ℕ) {x : K × V} → get_elem? items p ≡ Some x → 1 ≤ uses p t → place none (cmp x.0) t ≡ p
+  place_finds _ _ leaf _ _ _ _ none = absurd (omega only none)
+  place_finds items none (node at red y l r) filled ascending p {x} is used =
+      let whole = subst (Ascending cmp) (flat_node at red y l r) ascending in
+      let (on_left, rest) = ascending_parts cmp (flat l) (y ∷ flat r) whole in
+      let choose : (way : Ordering) → cmp x.0 y.0 ≡ way → place none (cmp x.0) (node at red y l r)
+            ≡ elim way as (λ _. ℕ) [ Less ↦ place none (cmp x.0) l | Equal ↦ at | Greater ↦ place none (cmp x.0) r ] =
+        λ way e. ap (λ e. elim e as (λ _. ℕ) [
+            | Less ↦ place none (cmp x.0) l
+            | Equal ↦ at
+            | Greater ↦ place none (cmp x.0) r
+          ]) e in
+      elim (same_or_not p at) [
+        | inl here ↦
+          let same_item : y ≡ x = grind only (sym filled.0 ∙ ap (get_elem? items) (sym here) ∙ is) in
+          choose Equal (ap (λ (e : K × V). cmp x.0 e.0) same_item ∙ equals_itself order x.0) ∙ sym here
+        | inr differs ↦
+          let apart_ = same_apart p at differs in
+          let which : (1 ≤ uses p l) ⊎ (1 ≤ uses p r) = omega only (apart_, used) in
+          elim which [
+            | inl in_l ↦
+              let less = each_filled items {P = λ e. cmp e.0 y.0 ≡ Less} l filled.1 (each_before (flat l) y (flat r) whole) p is in_l in
+              choose Less less ∙ place_finds items none l filled.1 on_left p is in_l
+            | inr in_r ↦
+              let more = each_filled items {P = λ e. cmp y.0 e.0 ≡ Less} r filled.2 rest.0 p is in_r in
+              choose Greater (flipped order more) ∙ place_finds items none r filled.2 rest.1 p is in_r
+          ]
+      ]
+    where
+      each_before : (xs : List (K × V)) (y : K × V) (ys : List (K × V)) → Ascending cmp (xs ++ y ∷ ys)
+          → Each (λ e. cmp e.0 y.0 ≡ Less) xs
+      each_before [] _ _ _ = tt
+      each_before (_ ∷ xs) y ys it = ((each_parts xs (y ∷ ys) it.0).1.0, each_before xs y ys it.1)
+
+pub past_end : {A : Type 0} (list : List A) (p : ℕ) → get_elem? list p ≡ None → length list ≤ p
+past_end [] _ _ = omega
+past_end (_ ∷ _) zero is = absurd (grind only is)
+past_end (_ ∷ rest) (suc p) is = let later = past_end rest p is in omega only later
+
+-- ---- The whole vector
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) where
+  pub sound_once : (nodes : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root) → Once it.tree
+  sound_once nodes root it p =
+      let which : (p < length nodes) ⊎ (length nodes ≤ p) = omega in
+      elim which [
+        | inl below ↦ let one = it.full p below in omega only one
+        | inr past ↦
+          let none = outside (links nodes) it.tree it.linked p (let same_length = length_map link_of nodes in
+              omega only (past, same_length)) in omega only none
+      ]
+
+  pub sound_height : (nodes : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root) → height it.tree ≤ length nodes
+  sound_height nodes root it = let a = height_size it.tree in let b = it.size in omega only (a, b)
+
+  pub sound_tree : (nodes : List (nodes-Node K V)) (root : ℕ) → Sound cmp nodes root → IsTree nodes root
+  sound_tree nodes root it = (it.tree, it.linked, it.starts, sound_height nodes root it)
+
+  -- What a contract sees is the list of the tree.
+  pub sound_pairs : (nodes : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root) → pairs nodes root ≡ flat it.tree
+  sound_pairs nodes root it =
+      ap (pairs nodes) it.starts
+      ∙ pairs_are nodes (length nodes) it.tree (sound_height nodes root it) it.linked it.filled
+
+  pub sound_length : (nodes : List (nodes-Node K V)) (root : ℕ) → Sound cmp nodes root → length (pairs nodes root) ≡ length nodes
+  sound_length nodes root it = ap length (sound_pairs nodes root it) ∙ flat_length it.tree ∙ it.size
+
+  -- A tree that uses every place but the gap, and the vector after the last node moved there.
+  pub closed : (old new : List (nodes-Node K V)) (gap last root : ℕ) (t : Tree (K × V))
+      → last ≡ length new → SwapRemoves old gap new → gap ≤ last → last ≢ NIL → get_elem? (links old) NIL ≡ None
+      → Pointed last gap (links old) t → Filled (items old) t
+      → ((p : ℕ) → p ≤ last → p ≢ gap → uses p t ≡ 1) → uses gap t ≡ 0
+      → length (cells t) ≡ length new → RedBlack t → Ascending cmp (flat t)
+      → root ≡ moved_place last gap (root_of t)
+      → (it : Sound cmp new root) × (flat it.tree ≡ flat t)
+  closed old new gap last root t last_is swaps within real ends pointed filled full free size shape ascending starts =
+      let u = moved last gap t in
+      let swaps_links = swaps_mapped link_of old gap new swaps in
+      let swaps_items = swaps_mapped item_of old gap new swaps in
+      let links_long = length_map link_of new in
+      let links_long_old = length_map link_of old in
+      let items_long = length_map item_of new in
+      let sizes = swaps.0 in
+      let is_flat = moved_flat last gap t in
+      let ends_new : get_elem? (links new) NIL ≡ None =
+        get_elem?-eq-none (links new)
+          (let past = past_end (links old) NIL ends in omega only (past, links_long, links_long_old, sizes)) in
+      (record {
+        tree = u;
+        starts = starts ∙ sym (moved_root last gap t real);
+        linked = linked_after (links old) (links new) gap last (last_is ∙ sym links_long) swaps_links within real ends_new t
+            pointed free;
+        filled = filled_after (items old) (items new) gap last (last_is ∙ sym items_long) swaps_items within t filled free;
+        full = λ p below. moved_full last gap t within full free p (omega only (below, last_is));
+        size = sym (flat_length u) ∙ ap length is_flat ∙ flat_length t ∙ size;
+        shape = moved_shape last gap t shape;
+        ascending = subst (Ascending cmp) (sym is_flat) ascending;
+      }, is_flat)

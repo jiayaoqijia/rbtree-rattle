@@ -1,0 +1,214 @@
+// Copyright 2026 The rbtree-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Going down to a key, and changing the tree on the way back up.
+//!
+//! Each contract speaks of every tree that the links make, and says that the links make another tree
+//! afterwards: the one that `specs/Trees.antt` gives.
+
+ghost { from native.List use get_elem? };
+ghost { from Rattle.rbtree.specs.Links use Filled, IsTree, Linked, Once, items, links, root_of };
+ghost { from Rattle.rbtree.specs.Trees use Calm, Tree, height, place };
+
+use crate::NIL;
+use crate::nodes::{Link, Node, Part, fix, join, link, put, splice};
+use std::borrow::Borrow;
+use std::cmp::Ordering;
+use std::collections::{OrdKey, OrdQuery};
+
+/// The place of the key, or `NIL`, and how many keys the search looked at.
+#[inline(always)]
+pub(crate) fn find<K, V, Q: OrdQuery>(nodes: &[Node<K, V>], root: usize, key: Q) -> (usize, usize)
+where
+    K: OrdKey<Q>,
+    requires { IsTree nodes.now root }
+    ensures finds {
+        (t : Tree (K × V)) → Linked (links nodes.now) t → Filled (items nodes.now) t → root ≡ root_of t
+        → (result.0 ≡ place types.NIL (specs.against Q-Ord.cmp K-Borrow.borrowed key) t) × (result.1 ≤ height t)
+    }
+{
+    let mut at = root;
+    let mut steps = 0;
+    while let Some(node) = nodes.get(at) {
+        steps += 1;
+        match key.cmp_at(<K as Borrow<Q>>::borrow(&node.key)) {
+            Ordering::Less => at = node.link.left,
+            Ordering::Equal => return (at, steps),
+            Ordering::Greater => at = node.link.right,
+        }
+    }
+    (NIL, steps)
+}
+
+/// The new root of a part of the tree, and the place of the node that already had the key, or `NIL`.
+#[derive(Clone, Copy)]
+pub(crate) struct Grown {
+    pub(crate) root: usize,
+    pub(crate) same: usize,
+}
+
+/// Puts the node at `new` into the tree below `at`, unless its key is there.
+pub(crate) fn grow<K: Ord, V>(nodes: &mut [Node<K, V>], at: usize, new: usize) -> Grown
+    requires tree { IsTree nodes.old at }
+    requires new { new < length nodes.old }
+    ensures finds {
+        (t : Tree (K × V)) (x : K × V) → Linked (links nodes.old) t → Filled (items nodes.old) t → at ≡ root_of t
+        → get_elem? (items nodes.old) new ≡ Some x
+        → result.same ≡ place types.NIL (K-Ord.cmp x.0) t
+    }
+    ensures stays { result.same ≢ types.NIL → nodes.new ≡ nodes.old }
+    ensures grows {
+        (t : Tree (K × V)) (x : K × V) → Linked (links nodes.old) t → Filled (items nodes.old) t → Once t → at ≡ root_of t
+        → get_elem? (items nodes.old) new ≡ Some x
+        → get_elem? (links nodes.old) new ≡ Some (specs.arm false true types.NIL types.NIL)
+        → specs.uses new t ≡ 0
+        → result.same ≡ types.NIL
+        → specs.Grows (K-Ord.cmp x.0) new x t (links nodes.old) (links nodes.new) result.root
+    }
+    ensures items { items nodes.new ≡ items nodes.old }
+{
+    let Some(node) = nodes.get(at) else {
+        return Grown { root: new, same: NIL };
+    };
+    let now = node.link;
+    let side = match nodes[new].key.cmp(&node.key) {
+        Ordering::Less => false,
+        Ordering::Greater => true,
+        Ordering::Equal => return Grown { root: at, same: at },
+    };
+    let below = grow(nodes, now.near(side), new);
+    if below.same != NIL {
+        return Grown { root: at, same: below.same };
+    }
+    put(nodes, at, Link::arm(side, now.red, below.root, now.far(side)));
+    Grown { root: fix(nodes, at, side), same: NIL }
+}
+
+/// The place of a node that is to go, and the part that is left without it.
+#[derive(Clone, Copy)]
+pub(crate) struct Cut {
+    pub(crate) found: usize,
+    pub(crate) part: Part,
+}
+
+/// Takes the first node below `at` out of the tree, or the last if `side` is true.
+pub(crate) fn cut_end<K, V>(nodes: &mut [Node<K, V>], at: usize, side: bool) -> Cut
+    requires { IsTree nodes.old at }
+    ensures leaves {
+        (t : Tree (K × V)) → Linked (links nodes.old) t → Once t → Calm t → at ≡ root_of t
+        → specs.Leaves t (links nodes.old) (links nodes.new, result.part.root, result.part.short) (specs.without_end side t)
+    }
+    ensures finds {
+        (t : Tree (K × V)) → Linked (links nodes.old) t → at ≡ root_of t → result.found ≡ specs.end_place types.NIL side t
+    }
+    ensures items { items nodes.new ≡ items nodes.old }
+{
+    let Some(node) = nodes.get(at) else {
+        return Cut { found: NIL, part: Part { root: at, short: false } };
+    };
+    let now = node.link;
+    if now.near(side) == NIL {
+        return Cut { found: at, part: splice(nodes, now.red, now.far(side)) };
+    }
+    let below = cut_end(nodes, now.near(side), side);
+    Cut { found: below.found, part: join(nodes, at, side, now.red, below.part, now.far(side)) }
+}
+
+/// Takes the root of a part out of the tree. The next node gets its place.
+#[inline]
+pub(crate) fn unhook<K, V>(nodes: &mut [Node<K, V>], at: usize) -> Part
+    requires { IsTree nodes.old at }
+    ensures leaves {
+        (red : Bool) (x : K × V) (l r : Tree (K × V)) → Linked (links nodes.old) (specs.node at red x l r)
+        → Once (specs.node at red x l r) → Calm (specs.node at red x l r)
+        → specs.Leaves (specs.node at red x l r) (links nodes.old) (links nodes.new, result.root, result.short)
+            (specs.unhooked types.NIL red x l r)
+    }
+    ensures items { items nodes.new ≡ items nodes.old }
+{
+    let Some(node) = nodes.get(at) else {
+        return Part { root: at, short: false };
+    };
+    let now = node.link;
+    if now.left == NIL {
+        return splice(nodes, now.red, now.right);
+    }
+    if now.right == NIL {
+        return splice(nodes, now.red, now.left);
+    }
+    let next = cut_end(nodes, now.right, false);
+    join(nodes, next.found, true, now.red, next.part, now.left)
+}
+
+/// Takes the node with this key out of the tree below `at`.
+pub(crate) fn cut<K, V, Q: OrdQuery>(nodes: &mut [Node<K, V>], at: usize, key: Q) -> Cut
+where
+    K: OrdKey<Q>,
+    requires { IsTree nodes.old at }
+    ensures leaves {
+        (t : Tree (K × V)) → Linked (links nodes.old) t → Filled (items nodes.old) t → Once t → Calm t → at ≡ root_of t
+        → specs.Leaves t (links nodes.old) (links nodes.new, result.part.root, result.part.short)
+            (specs.cut types.NIL (specs.against Q-Ord.cmp K-Borrow.borrowed key) t)
+    }
+    ensures finds {
+        (t : Tree (K × V)) → Linked (links nodes.old) t → Filled (items nodes.old) t → at ≡ root_of t
+        → result.found ≡ place types.NIL (specs.against Q-Ord.cmp K-Borrow.borrowed key) t
+    }
+    ensures items { items nodes.new ≡ items nodes.old }
+{
+    let (side, now) = match nodes.get(at) {
+        None => return Cut { found: NIL, part: Part { root: at, short: false } },
+        Some(node) => match key.cmp_at(<K as Borrow<Q>>::borrow(&node.key)) {
+            Ordering::Less => (false, node.link),
+            Ordering::Greater => (true, node.link),
+            Ordering::Equal => return Cut { found: at, part: unhook(nodes, at) },
+        },
+    };
+    let below = cut(nodes, now.near(side), key);
+    Cut { found: below.found, part: join(nodes, at, side, now.red, below.part, now.far(side)) }
+}
+
+/// Makes the link to the last node one to `gap`. The last node is below `at`, and isn't there itself.
+pub(crate) fn repoint<K: Ord, V>(nodes: &mut [Node<K, V>], at: usize, last: usize, gap: usize)
+    requires tree { IsTree nodes.old at }
+    requires last { last < length nodes.old }
+    ensures points {
+        (t : Tree (K × V)) (x : K × V) → Linked (links nodes.old) t → Filled (items nodes.old) t → Once t → at ≡ root_of t
+        → get_elem? (items nodes.old) last ≡ Some x
+        → place types.NIL (K-Ord.cmp x.0) t ≡ last
+        → at ≢ last
+        → specs.Pointed last gap (links nodes.new) t × specs.Kept t (links nodes.old) (links nodes.new)
+    }
+    ensures items { items nodes.new ≡ items nodes.old }
+{
+    let Some(node) = nodes.get(at) else {
+        return;
+    };
+    let side = matches!(nodes[last].key.cmp(&node.key), Ordering::Greater);
+    let now = node.link;
+    let next = now.near(side);
+    if next == last {
+        put(nodes, at, Link::arm(side, now.red, gap, now.far(side)));
+    } else {
+        repoint(nodes, next, last, gap);
+    }
+}
+
+/// Moves the last node to `gap`, where the tree has none, and gives the node that was there. The
+/// first part is the new root.
+pub(crate) fn close<K: Ord, V>(nodes: &mut Vec<Node<K, V>>, gap: usize, mut root: usize) -> (usize, Node<K, V>)
+    requires { specs.Gapped K-Ord.cmp nodes.old gap root }
+    ensures closes {
+        (it : specs.Gapped K-Ord.cmp nodes.old gap root)
+        → (now : specs.Sound K-Ord.cmp nodes.new result.0) × (specs.flat now.tree ≡ specs.flat it.tree)
+    }
+    ensures gives { get_elem? (items nodes.old) gap ≡ Some (specs.item_of result.1) }
+{
+    let last = nodes.len() - 1;
+    if root == last {
+        root = gap;
+    } else if gap != last {
+        repoint(nodes, root, last, gap);
+    }
+    (root, nodes.swap_remove(gap))
+}

@@ -1,0 +1,307 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Which places a tree uses, and what a walk down from its root sees.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    [], Bool, List, None, Option, Some, false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link, nodes-Node
+from Rattle.rbtree.specs.Links use
+    IsTree, Filled, Linked, depth, depth_from, item_of, items, link_of, links, near_of, pairs_from, root_of, same,
+    uses
+from Rattle.rbtree.specs.Trees use
+    flat, Tree, cells, cut, end_place, fixed, fork, grown, height, joined, leaf, max, node, place, unhooked,
+    without_end
+from Rattle.rbtree.crate.proofs.Flat use flat_length, flat_node, flat_unhooked
+from Rattle.rbtree.crate.proofs.Mending use same_apart, same_itself, uses_fork
+from Rattle.rbtree.crate.proofs.Moving use end_uses, joined_uses, spliced_cells, unhooked_uses
+from Rattle.rbtree.crate.proofs.Reading use at_map, length_map, mapped
+from Rattle.rbtree.crate.proofs.Shapes use fixed_cells, joined_cells, same_uses
+from native.List use length-append
+
+pub max_left : (a b : ℕ) → a ≤ max a b
+max_left zero _ = omega
+max_left (suc a) zero = omega
+max_left (suc a) (suc b) = let later = max_left a b in omega only later
+
+pub max_right : (a b : ℕ) → b ≤ max a b
+max_right zero _ = omega
+max_right (suc a) zero = omega
+max_right (suc a) (suc b) = let later = max_right a b in omega only later
+
+mod _ {A : Type 0} where
+  -- The items at these places are those of the tree, so a place past the end isn't used.
+  pub outside : (links : List nodes-Link) (t : Tree A) → Linked links t → (p : ℕ) → length links ≤ p → uses p t ≡ 0
+  outside _ leaf _ _ _ = refl
+  outside links (node at _ _ l r) it p past =
+      let below = at_bound links at it.0 in
+      let here = same_apart p at (λ is. absurd (omega only (is, below, past))) in
+      let one = outside links l it.1 p past in
+      let two = outside links r it.2 p past in
+      omega only (here, one, two)
+
+  -- `more` has the place `at`, and else what `t` has.
+  abbrev pub More : (at : ℕ) (t more : Tree A) → Type 0
+  More at t more = ((p : ℕ) → uses p more ≡ same p at + uses p t) × (length (cells more) ≡ suc (length (cells t)))
+
+  pub cells_length : (at : ℕ) (red : Bool) (x : A) (l r : Tree A)
+      → length (cells (node at red x l r)) ≡ suc (length (cells l) + length (cells r))
+  cells_length at _ x l r = let sizes = length-append (cells l) ((at, x) ∷ cells r) in omega only sizes
+
+  pub length_fork : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+      → length (cells (fork side at red x n f)) ≡ suc (length (cells n) + length (cells f))
+  length_fork false at red x n f = cells_length at red x n f
+  length_fork true at red x n f = let all = cells_length at red x f n in omega only all
+
+  length_fixed : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+      → length (cells (fixed side at red x n f)) ≡ suc (length (cells n) + length (cells f))
+  length_fixed side at red x n f = ap length (fixed_cells at x side red n f) ∙ length_fork side at red x n f
+
+  pub end_length : (side : Bool) (t : Tree A) → t ≢ leaf → length (cells t) ≡ suc (length (cells (without_end side t).0))
+  end_length _ leaf not_leaf = absurd (not_leaf refl)
+  end_length false (node at red x leaf r) _ = ap (λ e. suc (length e)) (sym (spliced_cells red r))
+  end_length false (node at red x (node b color y l m) r) _ =
+      let n = node b color y l m in
+      let later = end_length false (node b color y l m) (λ is. grind only is) in
+      let one = cells_length at red x n r in
+      let two = ap length (joined_cells at x false red (without_end false n) r) in
+      let three = length_fork false at red x (without_end false n).0 r in
+      omega only (later, one, two, three)
+  end_length true (node at red x l leaf) _ =
+      let one = cells_length at red x l leaf in
+      let two = ap length (spliced_cells red l) in
+      omega only (one, two)
+  end_length true (node at red x l (node b color y m r)) _ =
+      let n = node b color y m r in
+      let later = end_length true (node b color y m r) (λ is. grind only is) in
+      let one = cells_length at red x l n in
+      let two = ap length (joined_cells at x true red (without_end true n) l) in
+      let three = length_fork true at red x (without_end true n).0 l in
+      omega only (later, one, two, three)
+
+mod _ {K V : Type 0} where
+  abbrev pub Went : (none gone : ℕ) (t s : Tree (K × V)) → Type 0
+  Went none gone t s = ((gone ≡ none) × (cells s ≡ cells t)) ⊎ More gone s t
+
+mod _ {K V : Type 0} (query : K → Ordering) where
+  abbrev pub Unchanged : (t s : Tree (K × V)) → Type 0
+  Unchanged t s = ((p : ℕ) → uses p s ≡ uses p t) × (length (cells s) ≡ length (cells t))
+
+  abbrev pub Grew : (new : ℕ) (t s : Tree (K × V)) → Type 0
+  Grew new t s = Unchanged t s ⊎ More new t s
+
+  grew_fork : (side : Bool) (new at : ℕ) (red : Bool) (x : K × V) (n m f : Tree (K × V)) (whole : Tree (K × V))
+      → cells whole ≡ cells (fork side at red x n f) → Grew new n m → Grew new whole (fixed side at red x m f)
+  grew_fork side new at red x n m f whole is = elim [
+    | inl it ↦ inl (λ p.
+          let a = it.0 p in
+          let b = same_uses (fixed side at red x m f) (fork side at red x m f) (fixed_cells at x side red m f) p in
+          let c = uses_fork side p at red x m f in
+          let d = same_uses whole (fork side at red x n f) is p in
+          let e = uses_fork side p at red x n f in
+          omega only (a, b, c, d, e),
+        let a = length_fixed side at red x m f in let b = length_fork side at red x n f in let c = ap length is in
+        let d = it.1 in omega only (a, b, c, d))
+    | inr it ↦ inr (λ p.
+          let a = it.0 p in
+          let b = same_uses (fixed side at red x m f) (fork side at red x m f) (fixed_cells at x side red m f) p in
+          let c = uses_fork side p at red x m f in
+          let d = same_uses whole (fork side at red x n f) is p in
+          let e = uses_fork side p at red x n f in
+          omega only (a, b, c, d, e),
+        let a = length_fixed side at red x m f in let b = length_fork side at red x n f in let c = ap length is in
+        let d = it.1 in omega only (a, b, c, d))
+  ]
+
+  pub grew : (new : ℕ) (pair : K × V) (t : Tree (K × V)) → Grew new t (grown query new pair t)
+  grew new pair leaf = inr (λ p. omega, refl)
+  grew new pair (node at red x l r) =
+      let whole = node at red x l r in
+      let less : Grew new whole (fixed false at red x (grown query new pair l) r) =
+        grew_fork false new at red x l (grown query new pair l) r whole refl (grew new pair l) in
+      let greater : Grew new whole (fixed true at red x (grown query new pair r) l) =
+        grew_fork true new at red x r (grown query new pair r) l whole refl (grew new pair r) in
+      let equal : Grew new whole (node at red (x.0, pair.1) l r) =
+        inl (λ _. refl, cells_length at red (x.0, pair.1) l r ∙ sym (cells_length at red x l r)) in
+      elim (query x.0) as (λ place. Grew new whole (elim place [
+          | Less ↦ fixed false at red x (grown query new pair l) r
+          | Equal ↦ node at red (x.0, pair.1) l r
+          | Greater ↦ fixed true at red x (grown query new pair r) l
+        ])) [
+        | Less ↦ less
+        | Equal ↦ equal
+        | Greater ↦ greater
+      ]
+
+  -- A node went, or none has the key.
+  went_joined : (side : Bool) (none gone at : ℕ) (red : Bool) (x : K × V) (n f : Tree (K × V)) (part : Tree (K × V) × Bool)
+      → Went none gone n part.0 → Went none gone (fork side at red x n f) (joined side at red x part f).0
+  went_joined side none gone at red x n f part = elim [
+    | inl it ↦ inl (it.0, joined_cells at x side red part f ∙ same_fork side it.1)
+    | inr it ↦ inr (λ p.
+          let a = it.0 p in
+          let b = joined_uses side at red x part f p in
+          let c = uses_fork side p at red x n f in
+          omega only (a, b, c),
+        let a = ap length (joined_cells at x side red part f) in
+        let b = length_fork side at red x part.0 f in
+        let c = length_fork side at red x n f in
+        let d = it.1 in omega only (a, b, c, d))
+  ]
+    where
+      same_fork : (side : Bool) → cells part.0 ≡ cells n → cells (fork side at red x part.0 f) ≡ cells (fork side at red x n f)
+      same_fork false is = ap (λ e. e ++ (at, x) ∷ cells f) is
+      same_fork true is = ap (λ e. cells f ++ (at, x) ∷ e) is
+
+  pub end_went : (none : ℕ) (side : Bool) (t : Tree (K × V)) → t ≢ leaf → More (end_place none side t) (without_end side t).0 t
+  end_went none side t some_node = (λ p. sym (end_uses none side t p some_node), end_length side t some_node)
+
+  unhooked_length : (none : ℕ) (red : Bool) (x : K × V) (l r : Tree (K × V))
+      → length (cells (unhooked none red x l r).0) ≡ length (cells l) + length (cells r)
+  unhooked_length none red x l r =
+      sym (flat_length (unhooked none red x l r).0)
+      ∙ ap length (flat_unhooked none red x l r)
+      ∙ length-append (flat l) (flat r)
+      ∙ ap (λ e. e + length (flat r)) (flat_length l)
+      ∙ ap (λ e. length (cells l) + e) (flat_length r)
+
+  pub went : (none : ℕ) (t : Tree (K × V)) → Went none (place none query t) t (cut none query t).0
+  went none leaf = inl (refl, refl)
+  went none (node at red x l r) =
+      let whole = node at red x l r in
+      let less = went_joined false none (place none query l) at red x l r (cut none query l) (went none l) in
+      let greater = went_joined true none (place none query r) at red x r l (cut none query r) (went none r) in
+      let equal : More at (unhooked none red x l r).0 whole =
+        (λ p. ap (λ e. same p at + e) (sym (unhooked_uses none red x l r p)),
+          cells_length at red x l r ∙ ap suc (sym (unhooked_length none red x l r))) in
+      elim (query x.0) as (λ way.
+          let got : Tree (K × V) × Bool = elim way [
+              | Less ↦ joined false at red x (cut none query l) r
+              | Equal ↦ unhooked none red x l r
+              | Greater ↦ joined true at red x (cut none query r) l
+            ] in
+          Went none (elim way [ Less ↦ place none query l | Equal ↦ at | Greater ↦ place none query r ]) whole got.0) [
+        | Less ↦ less
+        | Equal ↦ inr equal
+        | Greater ↦ greater
+      ]
+
+  -- Only the tree without nodes, or a search that fails, gives no place.
+  pub place_used : (none : ℕ) (t : Tree (K × V)) → (place none query t ≡ none) ⊎ (1 ≤ uses (place none query t) t)
+  place_used none leaf = inl refl
+  place_used none (node at red x l r) =
+      elim (query x.0) as (λ way.
+          let p = elim way as (λ _. ℕ) [ Less ↦ place none query l | Equal ↦ at | Greater ↦ place none query r ] in
+          (p ≡ none) ⊎ (1 ≤ same p at + (uses p l + uses p r))) [
+        | Less ↦ elim (place_used none l) [ inl is ↦ inl is | inr some_ ↦ inr (omega only some_) ]
+        | Equal ↦ let here = same_itself at in inr (omega only here)
+        | Greater ↦ elim (place_used none r) [ inl is ↦ inl is | inr some_ ↦ inr (omega only some_) ]
+      ]
+
+-- ---- What the vector of nodes makes of a tree in it
+
+mod _ {K V : Type 0} (nodes : List (nodes-Node K V)) where
+  -- The node at the root of a tree.
+  pub node_there : (at : ℕ) (red : Bool) (x : K × V) (l r : Tree (K × V)) → Linked (links nodes) (node at red x l r)
+      → (it : nodes-Node K V) × (get_elem? nodes at ≡ Some it)
+      × (it.link ≡ record { left = root_of l; right = root_of r; red = red })
+  node_there at red x l r linked = by_get (get_elem? nodes at) refl
+    where
+      by_get : (got : Option (nodes-Node K V)) → get_elem? nodes at ≡ got
+          → (it : nodes-Node K V) × (get_elem? nodes at ≡ Some it)
+          × (it.link ≡ record { left = root_of l; right = root_of r; red = red })
+      by_get (Some it) is = (it, is, grind only (sym (at_map link_of nodes at ∙ ap (mapped link_of) is) ∙ linked.0))
+      by_get None is = absurd (grind only (sym (at_map link_of nodes at ∙ ap (mapped link_of) is) ∙ linked.0))
+
+  pub item_there : (at : ℕ) {it : nodes-Node K V} {x : K × V} → get_elem? nodes at ≡ Some it → get_elem? (items nodes) at ≡ Some x
+      → x ≡ (it.key, it.value)
+  item_there at is there = grind only (sym there ∙ at_map item_of nodes at ∙ ap (mapped item_of) is)
+
+  none_there : get_elem? (links nodes) NIL ≡ None → get_elem? nodes NIL ≡ None
+  none_there ends = by_get (get_elem? nodes NIL) refl
+    where
+      by_get : (got : Option (nodes-Node K V)) → get_elem? nodes NIL ≡ got → get_elem? nodes NIL ≡ None
+      by_get None is = is
+      by_get (Some it) is = absurd (grind only (sym (at_map link_of nodes NIL ∙ ap (mapped link_of) is) ∙ ends))
+
+  pub pairs_are : (fuel : ℕ) (t : Tree (K × V)) → height t ≤ fuel → Linked (links nodes) t → Filled (items nodes) t
+      → pairs_from fuel nodes (root_of t) ≡ flat t
+  pairs_are zero leaf _ _ _ = refl
+  pairs_are (suc fuel) leaf _ ends _ =
+      ap (λ e. elim e as (λ _. List (K × V)) [
+          | None ↦ []
+          | Some it ↦ pairs_from fuel nodes it.link.left ++ (it.key, it.value) ∷ pairs_from fuel nodes it.link.right
+        ]) (none_there ends)
+  pairs_are zero (node _ _ _ _ _) high _ _ = absurd (omega only high)
+  pairs_are (suc fuel) (node at red x l r) high linked filled =
+      let (it, there, link) = node_there at red x l r linked in
+      let x_is = item_there at there filled.0 in
+      let a = max_left (height l) (height r) in
+      let b = max_right (height l) (height r) in
+      ap (λ e. elim e as (λ _. List (K × V)) [
+          | None ↦ []
+          | Some it ↦ pairs_from fuel nodes it.link.left ++ (it.key, it.value) ∷ pairs_from fuel nodes it.link.right
+        ]) there
+      ∙ ap (λ e. pairs_from fuel nodes e.left ++ (it.key, it.value) ∷ pairs_from fuel nodes e.right) link
+      ∙ ap (λ e. e ++ (it.key, it.value) ∷ pairs_from fuel nodes (root_of r))
+          (pairs_are fuel l (omega only (high, a)) linked.1 filled.1)
+      ∙ ap (λ e. flat l ++ (it.key, it.value) ∷ e) (pairs_are fuel r (omega only (high, b)) linked.2 filled.2)
+      ∙ ap (λ e. flat l ++ e ∷ flat r) (sym x_is)
+      ∙ sym (flat_node at red x l r)
+
+  depth_to : (fuel : ℕ) (t : Tree (K × V)) → height t ≤ fuel → Linked (links nodes) t
+      → depth_from fuel (links nodes) (root_of t) ≡ height t
+  depth_to zero leaf _ _ = refl
+  depth_to (suc fuel) leaf _ ends =
+      ap (λ e. elim e as (λ _. ℕ) [
+          | None ↦ 0
+          | Some it ↦ suc (max (depth_from fuel (links nodes) it.left) (depth_from fuel (links nodes) it.right))
+        ]) ends
+  depth_to zero (node _ _ _ _ _) high _ = absurd (omega only high)
+  depth_to (suc fuel) (node at red x l r) high linked =
+      let a = max_left (height l) (height r) in
+      let b = max_right (height l) (height r) in
+      ap (λ e. elim e as (λ _. ℕ) [
+          | None ↦ 0
+          | Some it ↦ suc (max (depth_from fuel (links nodes) it.left) (depth_from fuel (links nodes) it.right))
+        ]) linked.0
+      ∙ ap (λ e. suc (max e (depth_from fuel (links nodes) (root_of r)))) (depth_to fuel l (omega only (high, a)) linked.1)
+      ∙ ap (λ e. suc (max (height l) e)) (depth_to fuel r (omega only (high, b)) linked.2)
+
+  pub depth_is : (t : Tree (K × V)) → height t ≤ length nodes → Linked (links nodes) t → depth nodes (root_of t) ≡ height t
+  depth_is t high linked =
+      depth_to (length (links nodes)) t (let same_length = length_map link_of nodes in omega only (high, same_length)) linked
+
+  -- A child of a node starts a lower tree.
+  pub down : (at : ℕ) → IsTree nodes at → {it : nodes-Node K V} → get_elem? nodes at ≡ Some it → (side : Bool)
+      → IsTree nodes (near_of side it.link) × (depth nodes (near_of side it.link) < depth nodes at)
+  down at (leaf, linked, is, high) there side =
+      absurd (grind only (sym (none_there linked) ∙ ap (get_elem? nodes) (sym is) ∙ there))
+  down at (node b red x l r, linked, is, high) {it} there side =
+      let (other, found_there, link) = node_there b red x l r linked in
+      let one : other ≡ it = grind only (sym found_there ∙ ap (get_elem? nodes) (sym is) ∙ there) in
+      let link_is : it.link ≡ record { left = root_of l; right = root_of r; red = red } = ap link_of (sym one) ∙ link in
+      let deep : depth nodes at ≡ suc (max (height l) (height r)) =
+        ap (depth nodes) is ∙ depth_is (node b red x l r) high linked in
+      let a = max_left (height l) (height r) in
+      let b_ = max_right (height l) (height r) in
+      let on_l : height l ≤ length nodes = omega only (high, a) in
+      let on_r : height r ≤ length nodes = omega only (high, b_) in
+      let deep_l = depth_is l on_l linked.1 in
+      let deep_r = depth_is r on_r linked.2 in
+      let P : Bool → nodes-Link → Type 0 = λ side link.
+          IsTree nodes (near_of side link) × (depth nodes (near_of side link) < depth nodes at) in
+      let left : P false (record { left = root_of l; right = root_of r; red = red }) =
+        ((l, linked.1, refl, on_l), omega only (deep, deep_l, a)) in
+      let right : P true (record { left = root_of l; right = root_of r; red = red }) =
+        ((r, linked.2, refl, on_r), omega only (deep, deep_r, b_)) in
+      subst (P side) (sym link_is) (elim side as (λ s. P s (record { left = root_of l; right = root_of r; red = red })) [
+        | true ↦ right
+        | false ↦ left
+      ])

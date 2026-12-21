@@ -1,0 +1,12 @@
+{
+  "name": "rbtree-rattle",
+  "version": "0.1.0",
+  "description": "Use rbtree-rattle, a proved sorted map for Rattle: a red-black tree with the interface of Rust's `BTreeMap`.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/rbtree-rattle",
+  "repository": "https://github.com/jiayaoqijia/rbtree-rattle"
+}

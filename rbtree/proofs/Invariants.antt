@@ -1,0 +1,169 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What holds at each turn of a loop, and what falls at each turn and each call.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from RattleGenerated.Prelude use [], List, None, Option, Some, length, refl, ◌∷◌, ◌≡◌
+from RattleDescriptions.Function use no_ends
+from RattleGenerated.Linking use no_declarations
+from RattleOwnership.Model use Model, left_of, number_of, right_of, unlisted
+from RattleOwnership.References use mut_now
+from Rattle.rbtree.contracts use nodes-Node-read, nodes-Node-source
+from Rattle.rbtree.crate.proofs.Reading use at_map, mapped, same_depth, same_links
+from RattleGenerated.Logic.Types.Forms use read_code
+from native.List use get_elem?
+from Rattle.std.specs use against
+use Rattle.rbtree.crate.given as given
+from Rattle.rbtree.specs.Links use item_of, Filled, IsTree, Linked, depth, items, links, root_of
+from Rattle.core.specs.Sequences.Slice.Bound use read
+from Rattle.rbtree.specs use Ascending
+from Rattle.rbtree.specs.Walks use
+    AllStand, Stands, Walks, ahead, between, kept, lay, pairs_at, places_at, places_between, reached
+from Rattle.rbtree.specs.Trees use end_place, Tree, height, place
+from std.List use map
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Node
+
+abbrev pub edit-find {𝓁} : (generics : _) → given.edit-find-given {𝓁, _} generics
+edit-find generics = record {
+  loop-nodes = λ now.
+      let Pair = generics.K.Value × generics.V.Value in
+      let query = against generics.Q-Ord.cmp generics.K-Borrow.borrowed now.key in
+      IsTree now.nodes.now now.at
+      × (now.steps + depth now.nodes.now now.at ≤ length now.nodes.now)
+      × ((t : Tree Pair) → Linked (links now.nodes.now) t → Filled (items now.nodes.now) t → now.root ≡ root_of t
+          → (s : Tree Pair) × Linked (links now.nodes.now) s × Filled (items now.nodes.now) s × (now.at ≡ root_of s)
+          × (place NIL query t ≡ place NIL query s) × (now.steps + height s ≤ height t));
+  loop-nodes-measure = λ now. length now.nodes - now.steps;
+}
+
+abbrev pub edit-grow-size {𝓁} : given.edit-grow-size-type {𝓁}
+edit-grow-size _ _ _ _ _ _ nodes at _ = depth nodes.old at
+
+pub edit-grow-size-settled {𝓁} : given.edit-grow-size-settled-goal {𝓁} (edit-grow-size {𝓁})
+edit-grow-size-settled g ends m =
+    same_depth ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode (no_ends {𝓁}))
+      ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode ends) (λ _. refl) (unlisted (mut_now (left_of m)))
+      (number_of (left_of (right_of m)))
+
+abbrev pub edit-cut_end-size {𝓁} : given.edit-cut_end-size-type {𝓁}
+edit-cut_end-size _ _ nodes at _ = depth nodes.old at
+
+pub edit-cut_end-size-settled {𝓁} : given.edit-cut_end-size-settled-goal {𝓁} (edit-cut_end-size {𝓁})
+edit-cut_end-size-settled g ends m =
+    same_depth ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode (no_ends {𝓁}))
+      ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode ends) (λ _. refl) (unlisted (mut_now (left_of m)))
+      (number_of (left_of (right_of m)))
+
+abbrev pub edit-cut-size {𝓁} : given.edit-cut-size-type {𝓁}
+edit-cut-size _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ nodes at _ = depth nodes.old at
+
+pub edit-cut-size-settled {𝓁} : given.edit-cut-size-settled-goal {𝓁} (edit-cut-size {𝓁})
+edit-cut-size-settled g ends m =
+    same_depth ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode (no_ends {𝓁}))
+      ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode ends) (λ _. refl) (unlisted (mut_now (left_of m)))
+      (number_of (left_of (right_of m)))
+
+abbrev pub edit-repoint-size {𝓁} : given.edit-repoint-size-type {𝓁}
+edit-repoint-size _ _ _ _ _ _ nodes at _ _ = depth nodes.old at
+
+pub edit-repoint-size-settled {𝓁} : given.edit-repoint-size-settled-goal {𝓁} (edit-repoint-size {𝓁})
+edit-repoint-size-settled g ends m =
+    same_depth ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode (no_ends {𝓁}))
+      ((nodes-Node-source {𝓁} (no_declarations {𝓁}) g.K g.V).decode ends) (λ _. refl) (unlisted (mut_now (left_of m)))
+      (number_of (left_of (right_of m)))
+
+-- The way down so far and the part below `at` make up all that the walk passes.
+abbrev pub walk-dive {𝓁} : (generics : _) → given.walk-dive-given {𝓁, _} generics
+walk-dive generics = record {
+  loop-nodes = λ now.
+      let all = links now.nodes.now in
+      Stands all now.at
+      × AllStand all now.path.old
+      × (lay now.side (places_at all now.at) (ahead now.side all now.path.old)
+        ≡ lay now.side (places_at all now.args.at) (ahead now.side all now.args.path.old));
+  loop-nodes-measure = λ now. depth now.nodes now.at;
+}
+
+abbrev pub walk-seek {𝓁} : (generics : _) → given.walk-seek-given {𝓁, _} generics
+walk-seek generics = record {
+  loop-nodes = λ now.
+      let nodes = now.nodes.now in
+      let all = links nodes in
+      let test = reached generics.K-Ord.cmp now.side (read now.end) nodes in
+      Stands all now.at
+      × AllStand all now.path
+      × (Ascending generics.K-Ord.cmp (pairs_at nodes (places_at all now.root))
+        → Ascending generics.K-Ord.cmp (pairs_at nodes (places_at all now.at))
+          × (lay now.side (kept test (places_at all now.at)) (ahead now.side all now.path)
+            ≡ kept test (places_at all now.root)));
+  loop-nodes-measure = λ now. depth now.nodes now.at;
+}
+
+abbrev pub walk-end_of {𝓁} : (generics : _) → given.walk-end_of-given {𝓁, _} generics
+walk-end_of generics = record {
+  loop-nodes = λ now.
+      let Pair = generics.K.Value × generics.V.Value in
+      let all = links now.nodes.now in
+      Stands all now.at
+      × ((t : Tree Pair) → Linked all t → now.root ≡ root_of t
+          → (s : Tree Pair) × Linked all s × (now.at ≡ root_of s)
+            × (end_place NIL now.side t ≡ end_place now.end now.side s));
+  loop-nodes-measure = λ now. depth now.nodes now.at;
+}
+
+pub iter-Range-is_parametric {𝓁} : given.iter-Range-is_parametric-goal {𝓁}
+iter-Range-is_parametric declarations K V ends K-read V-read model =
+    let fields = right_of model in
+    let nodes = unlisted (left_of fields) in
+    let root = number_of (left_of (right_of fields)) in
+    let front = map number_of (unlisted (left_of (right_of (right_of fields)))) in
+    let back = map number_of (unlisted (left_of (right_of (right_of (right_of fields))))) in
+    let code = nodes-Node-read {𝓁} declarations Model Model ends (read_code {𝓁}) (read_code {𝓁}) in
+    let read = nodes-Node-read {𝓁} declarations K V ends K-read V-read in
+    (λ it. record { lower = record {
+        walks = subst (λ all. Walks all root front back) (same_links code read (λ _. refl) nodes) it.lower.walks;
+      } },
+      λ it. record { lower = record {
+        walks = subst (λ all. Walks all root front back) (same_links read code (λ _. refl) nodes) it.lower.walks;
+      } })
+
+-- How many pairs there are doesn't depend on how a value is read.
+same_count : {M K V L W : Type 0} (f : M → nodes-Node K V) (g : M → nodes-Node L W)
+    → (all : List M) (places : List ℕ) → length (pairs_at (map f all) places) ≡ length (pairs_at (map g all) places)
+same_count _ _ _ [] = refl
+same_count {M} {K} {V} {L} {W} f g all (p ∷ rest) =
+    let one = pairs_at (map f all) rest in
+    let other = pairs_at (map g all) rest in
+    ap (λ e. length (listed one e)) (at_map f all p)
+    ∙ by_get (get_elem? all p) (same_count f g all rest)
+    ∙ ap (λ e. length (listed other e)) (sym (at_map g all p))
+  where
+    listed : {A B : Type 0} → List (A × B) → Option (nodes-Node A B) → List (A × B)
+    listed rest got = elim got [ None ↦ rest | Some it ↦ item_of it ∷ rest ]
+
+    by_get : (got : Option M)
+        → length {A = K × V} (pairs_at (map f all) rest) ≡ length {A = L × W} (pairs_at (map g all) rest)
+        → length {A = K × V} (listed (pairs_at (map f all) rest) (mapped f got))
+          ≡ length {A = L × W} (listed (pairs_at (map g all) rest) (mapped g got))
+    by_get None same = same
+    by_get (Some _) same = ap suc same
+
+pub iter-Iter-is_parametric {𝓁} : given.iter-Iter-is_parametric-goal {𝓁}
+iter-Iter-is_parametric declarations K V ends K-read V-read model =
+    let fields = right_of (left_of (right_of model)) in
+    let nodes = unlisted (left_of fields) in
+    let root = number_of (left_of (right_of fields)) in
+    let front = map number_of (unlisted (left_of (right_of (right_of fields)))) in
+    let back = map number_of (unlisted (left_of (right_of (right_of (right_of fields))))) in
+    let code = nodes-Node-read {𝓁} declarations Model Model ends (read_code {𝓁}) (read_code {𝓁}) in
+    let read = nodes-Node-read {𝓁} declarations K V ends K-read V-read in
+    let same : length (between (map code nodes) root front back) ≡ length (between (map read nodes) root front back) =
+      same_count code read nodes (places_between (links (map code nodes)) root front back)
+      ∙ ap (λ all. length (pairs_at (map read nodes) (places_between all root front back))) (same_links code read (λ _. refl) nodes) in
+    (λ it. record { lower = record { counted = it.lower.counted ∙ same } },
+      λ it. record { lower = record { counted = it.lower.counted ∙ sym same } })

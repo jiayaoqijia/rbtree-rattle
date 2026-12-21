@@ -1,0 +1,193 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The trees that the code keeps, and what it does to them, as plain functions on trees.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use [], List, map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- `at` is the place of the node in the vector of nodes.
+pub data Tree (A : Type 0) : Type 0 where
+  leaf : Tree A
+  node : (at : ℕ) → (red : Bool) → (item : A) → (left right : Tree A) → Tree A
+
+abbrev pub max : ℕ → ℕ → ℕ
+max zero n = n
+max (suc m) zero = suc m
+max (suc m) (suc n) = suc (max m n)
+
+mod _ {A : Type 0} where
+  -- The places and the items, from left to right.
+  abbrev pub cells : Tree A → List (ℕ × A)
+  cells leaf = []
+  cells (node at _ x left right) = cells left ++ (at, x) ∷ cells right
+
+  abbrev pub flat : Tree A → List A
+  flat t = map (λ (cell : ℕ × A). cell.1) (cells t)
+
+  abbrev pub is_red : Tree A → Bool
+  is_red leaf = false
+  is_red (node _ red _ _ _) = red
+
+  abbrev pub blackened : Tree A → Tree A
+  blackened leaf = leaf
+  blackened (node at _ x left right) = node at false x left right
+
+-- ---- The shape
+
+  -- No red node has a red child.
+  abbrev pub Calm : Tree A → Type 0
+  Calm leaf = Unit
+  Calm (node _ red _ left right) =
+      (red ≡ true → (is_red left ≡ false) × (is_red right ≡ false)) × Calm left × Calm right
+
+  -- Every path from the root to a leaf has this many black nodes.
+  abbrev pub Level : ℕ → Tree A → Type 0
+  Level blacks leaf = blacks ≡ 0
+  Level blacks (node _ true _ left right) = Level blacks left × Level blacks right
+  Level zero (node _ false _ left right) = ⊥
+  Level (suc blacks) (node _ false _ left right) = Level blacks left × Level blacks right
+
+  abbrev pub height : Tree A → ℕ
+  height leaf = 0
+  height (node _ _ _ left right) = suc (max (height left) (height right))
+
+  pub record RedBlack (tree : Tree A) : Type 0 where
+    pub black_root : is_red tree ≡ false
+    pub calm : Calm tree
+    pub level : (blacks : ℕ) × Level blacks tree
+
+-- ---- Both sides at once. The left is the near side if `side` is false, and the right if it is true.
+
+  abbrev pub fork : (side : Bool) → ℕ → Bool → A → (near far : Tree A) → Tree A
+  fork false at red x near far = node at red x near far
+  fork true at red x near far = node at red x far near
+
+  abbrev pub near : Bool → Tree A → Tree A
+  near _ leaf = leaf
+  near false (node _ _ _ left _) = left
+  near true (node _ _ _ _ right) = right
+
+  abbrev pub far : Bool → Tree A → Tree A
+  far _ leaf = leaf
+  far false (node _ _ _ _ right) = right
+  far true (node _ _ _ left _) = left
+
+-- ---- After an insertion on the near side, whose root and its child may both be red
+
+  -- One or two rotations. `b` is the near child, and `outer` and `inner` are its children.
+  abbrev pub turned : Bool → (at : ℕ) → A → (b : ℕ) → A → (outer inner other : Tree A) → Tree A
+  turned side at x b y outer (node c true z left right) other =
+      fork side c false z (fork side b true y outer (near side (node c true z left right)))
+        (fork side at true x (far side (node c true z left right)) other)
+  turned side at x b y outer inner other = fork side b false y outer (fork side at true x inner other)
+
+  abbrev pub settled : Bool → (at : ℕ) → A → (b : ℕ) → A → (outer inner other : Tree A) → Tree A
+  settled side at x b y outer inner other =
+      cond (is_red inner || is_red outer)
+        (cond (is_red other) (fork side at true x (fork side b false y outer inner) (blackened other))
+          (turned side at x b y outer inner other))
+        (fork side at false x (fork side b true y outer inner) other)
+
+  abbrev pub fixed : Bool → (at : ℕ) → (red : Bool) → A → (changed other : Tree A) → Tree A
+  fixed side at false x (node b true y left right) other =
+      settled side at x b y (near side (node b true y left right)) (far side (node b true y left right)) other
+  fixed side at red x changed other = fork side at red x changed other
+
+-- ---- After a removal on the near side, whose paths are one black node short.
+-- The second part says whether the whole tree is short.
+
+  -- The other child is `b`, and is black. `inner` and `outer` are its children, and `outer` is black.
+  abbrev pub leaned_in :
+      Bool → (at : ℕ) → (red : Bool) → A → (short : Tree A) → (b : ℕ) → A → (inner outer : Tree A) → Tree A × Bool
+  leaned_in side at red x short b y (node c true z left right) outer =
+      (fork side c red z (fork side at false x short (near side (node c true z left right)))
+        (fork side b false y (far side (node c true z left right)) outer), false)
+  leaned_in side at red x short b y inner outer = (fork side at false x short (fork side b true y inner outer), not red)
+
+  abbrev pub leaned_black : Bool → (at : ℕ) → (red : Bool) → A → (short other : Tree A) → Tree A × Bool
+  leaned_black side at red x short leaf = (fork side at red x short leaf, false)
+  leaned_black side at red x short (node b color y left right) =
+      let other = node b color y left right in
+      cond (is_red (far side other))
+        (fork side b red y (fork side at false x short (near side other)) (blackened (far side other)), false)
+        (leaned_in side at red x short b y (near side other) (far side other))
+
+  abbrev pub leaned : Bool → (at : ℕ) → (red : Bool) → A → (short other : Tree A) → Tree A × Bool
+  leaned side at red x short (node b true y left right) =
+      let other = node b true y left right in
+      let below = leaned_black side at true x short (near side other) in
+      (fork side b false y below.0 (far side other), below.1)
+  leaned side at red x short other = leaned_black side at red x short other
+
+  abbrev pub joined : Bool → (at : ℕ) → (red : Bool) → A → Tree A × Bool → (other : Tree A) → Tree A × Bool
+  joined side at red x cut other =
+      cond cut.1 (leaned side at red x cut.0 other) (fork side at red x cut.0 other, false)
+
+  -- A node of this colour goes, and its only child takes its place.
+  abbrev pub spliced : (red : Bool) → Tree A → Tree A × Bool
+  spliced true child = (child, false)
+  spliced false child = cond (is_red child) (blackened child, false) (child, true)
+
+  -- Without its first node, or its last if `side` is true.
+  abbrev pub without_end : (side : Bool) → Tree A → Tree A × Bool
+  without_end _ leaf = (leaf, false)
+  without_end false (node at red x leaf right) = spliced red right
+  without_end false (node at red x (node b color y l r) right) =
+      joined false at red x (without_end false (node b color y l r)) right
+  without_end true (node at red x left leaf) = spliced red left
+  without_end true (node at red x left (node b color y l r)) =
+      joined true at red x (without_end true (node b color y l r)) left
+
+  -- The place of that node, or `none`.
+  abbrev pub end_place : (none : ℕ) → (side : Bool) → Tree A → ℕ
+  end_place none _ leaf = none
+  end_place _ false (node at _ _ leaf _) = at
+  end_place none false (node _ _ _ (node b color y l r) _) = end_place none false (node b color y l r)
+  end_place _ true (node at _ _ _ leaf) = at
+  end_place none true (node _ _ _ _ (node b color y l r)) = end_place none true (node b color y l r)
+
+  abbrev pub end_item : A → (side : Bool) → Tree A → A
+  end_item other _ leaf = other
+  end_item _ false (node _ _ x left _) = end_item x false left
+  end_item _ true (node _ _ x _ right) = end_item x true right
+
+  -- Without its root. The next node takes its place, if there are two children.
+  abbrev pub unhooked : (none : ℕ) → (red : Bool) → A → (left right : Tree A) → Tree A × Bool
+  unhooked _ red _ leaf right = spliced red right
+  unhooked _ red _ (node a red_a x_a l r) leaf = spliced red (node a red_a x_a l r)
+  unhooked none red x (node a red_a x_a l r) (node b red_b x_b m s) =
+      let right = node b red_b x_b m s in
+      joined true (end_place none false right) red (end_item x false right) (without_end false right)
+        (node a red_a x_a l r)
+
+mod _ {K V : Type 0} where
+  -- What an insertion does. `new` is the place of a node that it adds.
+  abbrev pub grown : (query : K → Ordering) (new : ℕ) → K × V → Tree (K × V) → Tree (K × V)
+  grown _ new pair leaf = node new true pair leaf leaf
+  grown query new pair (node at red x left right) = elim (query x.0) [
+    | Less ↦ fixed false at red x (grown query new pair left) right
+    | Equal ↦ node at red (x.0, pair.1) left right
+    | Greater ↦ fixed true at red x (grown query new pair right) left
+  ]
+
+  -- What a removal does, but for closing the gap in the vector.
+  abbrev pub cut : (none : ℕ) (query : K → Ordering) → Tree (K × V) → Tree (K × V) × Bool
+  cut _ _ leaf = (leaf, false)
+  cut none query (node at red x left right) = elim (query x.0) [
+    | Less ↦ joined false at red x (cut none query left) right
+    | Equal ↦ unhooked none red x left right
+    | Greater ↦ joined true at red x (cut none query right) left
+  ]
+
+  -- The place of the node that goes, or `none`.
+  abbrev pub place : (none : ℕ) (query : K → Ordering) → Tree (K × V) → ℕ
+  place none _ leaf = none
+  place none query (node at _ x left right) = elim (query x.0) [
+    | Less ↦ place none query left
+    | Equal ↦ at
+    | Greater ↦ place none query right
+  ]

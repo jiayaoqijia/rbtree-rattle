@@ -1,0 +1,14 @@
+# Writes runs of calls on a map, with what Rust's `BTreeMap` gives.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+rbtree = "=0.2.0"
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true

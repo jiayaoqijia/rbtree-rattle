@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="rbtree-rattle: a small tree of filled and open nodes with a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 34 H16 V94 H26"/>
+    <path d="M102 34 H112 V94 H102"/>
+  </g>
+  <g fill="none" stroke="#7fa7ff" stroke-width="4" stroke-linecap="round">
+    <path d="M58 37 L48 53"/>
+    <path d="M70 37 L80 53"/>
+    <path d="M40 67 L35 80"/>
+  </g>
+  <circle cx="64" cy="30" r="9" fill="#7fa7ff"/>
+  <circle cx="44" cy="60" r="8" fill="#22345c" stroke="#7fa7ff" stroke-width="4"/>
+  <circle cx="84" cy="60" r="9" fill="#7fa7ff"/>
+  <circle cx="33" cy="88" r="9" fill="#7fa7ff"/>
+  <path d="M56 88 L67 99 L88 77" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

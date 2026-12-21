@@ -1,0 +1,41 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Reading and writing the links of a node.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Nodes ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use inl, inr, ◌-◌
+from native.List use get_elem?-eq-none
+from std.Path use ap, sym, ◌∙◌
+from Rattle.rbtree.specs.Links use items, link_of, links
+from Rattle.rbtree.crate.needs use
+    nodes-link-returns-goal, nodes-put-returns-clause-items-goal, nodes-put-returns-clause-links-goal
+from Rattle.rbtree.crate.proofs.Reading use link_away, link_here, map_set, put_items, set_away, length_map
+
+pub nodes-link-returns {𝓁} : nodes-link-returns-goal {𝓁}
+nodes-link-returns _ known = elim known.match-get.branch [
+  | inl way ↦ way.value-is ∙ sym (link_here known.args.nodes.now known.args.at {it = way.in-Some.field-0.now}
+        (grind_qf only (known.get.ensures.value, way.in-Some.is)))
+  | inr way ↦ way.value-is ∙ sym (link_away known.args.nodes.now known.args.at
+        (get_elem?-eq-none known.args.nodes.now (grind only (known.get.ensures.value, way.in-None.is))))
+]
+
+pub nodes-put-returns-clause-links {𝓁} : nodes-put-returns-clause-links-goal {𝓁}
+nodes-put-returns-clause-links _ known = elim known.if-at-len.branch [
+  | inl way ↦ ap links (known.end-nodes ∙ way.nodes-is) ∙ map_set link_of known.args.nodes.old known.args.at _
+  | inr way ↦
+      ap links (known.end-nodes ∙ way.nodes-is)
+      ∙ sym (set_away (links known.args.nodes.old) known.args.at known.args.link
+          λ below. let long = length_map link_of known.args.nodes.old in
+            omega only (below, long, way.if-at-len.is, known.len.ensures.value))
+]
+
+pub nodes-put-returns-clause-items {𝓁} : nodes-put-returns-clause-items-goal {𝓁}
+nodes-put-returns-clause-items _ known = elim known.if-at-len.branch [
+  | inl way ↦
+      ap items (known.end-nodes ∙ way.nodes-is)
+      ∙ put_items known.args.nodes.old known.args.at known.args.link way.element-nodes.is
+  | inr way ↦ ap items (known.end-nodes ∙ way.nodes-is)
+]

@@ -1,0 +1,174 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One pair less in a map.
+
+from RattleGenerated.Prelude use
+    [], Bool, List, Some, cond, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌,
+    ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, at_take, has_some, same_or_not
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering
+from native.List use get_elem?, get_or, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Node
+from Rattle.rbtree.specs.Links use Leaves, Filled, Linked, item_of, items, link_of, links, uses
+from Rattle.rbtree.specs.Trees use flat, Level, Tree, cut, end_place, is_red, leaf, node, place, without_end
+from Rattle.alloc.specs.Vec use SwapRemoves, swap_remove
+from Rattle.rbtree.specs use Ascending, Gapped, Sound, first, last, removed
+from Rattle.rbtree.crate.proofs.Balance use Lowered, cut_low, without_end_low
+from Rattle.rbtree.crate.proofs.Changing use cut_filled, end_filled, end_there, nothing_gone, one_gone
+from Rattle.rbtree.crate.proofs.Flat use first_flat, flat_cut, last_flat
+from Rattle.rbtree.crate.proofs.Growing use outside_items
+from Rattle.rbtree.crate.proofs.Lists use Follows, removed_ascending, split_of
+from Rattle.rbtree.crate.proofs.Mending use no_nil, same_itself
+from Rattle.rbtree.crate.proofs.Places use More, Went, end_went, outside, went
+from Rattle.rbtree.crate.proofs.Reading use length_map, or_here
+from Rattle.rbtree.crate.proofs.Walking use not_nil
+from native.List use length-append
+
+-- The pair at an end of a tree.
+pub pair_at_end : {K V : Type 0} (nodes : List (nodes-Node K V)) (whole : Tree (K × V)) → Linked (links nodes) whole
+    → (t : Tree (K × V)) → Filled (items nodes) t → (side : Bool)
+    → cond side (last (flat t)) (first (flat t)) ≡ get_elem? (items nodes) (end_place NIL side t)
+pair_at_end nodes whole linked leaf _ false = sym (outside_items nodes (no_nil (links nodes) whole linked))
+pair_at_end nodes whole linked leaf _ true = sym (outside_items nodes (no_nil (links nodes) whole linked))
+pair_at_end nodes _ _ (node at red x l r) filled false =
+    let some : node at red x l r ≢ leaf = λ e. grind only e in
+    first_flat (node at red x l r) some x ∙ sym (end_there (items nodes) false (node at red x l r) x some filled)
+pair_at_end nodes _ _ (node at red x l r) filled true =
+    let some : node at red x l r ≢ leaf = λ e. grind only e in
+    last_flat (node at red x l r) some x ∙ sym (end_there (items nodes) true (node at red x l r) x some filled)
+
+mod _ {A : Type 0} where
+  -- What `swap_remove` leaves, an index at a time.
+  pub swaps : (old new : List A) (gap : ℕ) (x : A) → gap < length old → new ≡ swap_remove old gap x → length old ≡ length new + 1
+      → SwapRemoves old gap new
+  swaps old new gap x within is sizes =
+      (sizes, λ i below.
+        let last = length old - 1 in
+        let v = get_or old last x in
+        let last_is : last ≡ length new = omega only sizes in
+        let got : get_elem? new i ≡ get_elem? (set old gap v) i =
+          ap (λ e. get_elem? e i) is ∙ at_take (set old gap v) last i (omega only (below, last_is)) in
+        elim (same_or_not i gap) [
+          | inl here ↦
+            let there = has_some old last (omega only within) in
+            let v_is : Some v ≡ get_elem? old last = ap (λ e. Some e) (or_here old last x there.1) ∙ sym there.1 in
+            let choice : cond (eqb i gap) (length new) i ≡ last = grind only (here, last_is) in
+            got ∙ ap (get_elem? (set old gap v)) here ∙ at_set_same old gap v within ∙ v_is ∙ ap (get_elem? old) (sym choice)
+          | inr differs ↦
+            let choice : cond (eqb i gap) (length new) i ≡ i = grind only differs in
+            got ∙ at_set_other old gap i v differs ∙ ap (get_elem? old) (sym choice)
+        ])
+
+  -- The last element goes, and nothing moves.
+  pub last_goes : (xs : List A) (y z : A) → swap_remove (xs ++ [ y ]) (length xs) z ≡ xs
+  last_goes xs y z =
+      let sizes = length-append xs [ y ] in
+      let last_is : length (xs ++ [ y ]) - 1 ≡ length xs = omega only sizes in
+      ap (λ e. take e (set (xs ++ [ y ]) (length xs) (get_or (xs ++ [ y ]) (length (xs ++ [ y ]) - 1) z))) last_is
+      ∙ front xs (get_or (xs ++ [ y ]) (length (xs ++ [ y ]) - 1) z)
+    where
+      front : (xs : List A) (v : A) → take (length xs) (set (xs ++ [ y ]) (length xs) v) ≡ xs
+      front [] _ = refl
+      front (x ∷ xs) v = ap (λ e. x ∷ e) (front xs v)
+
+-- ---- What a removal leaves, before the gap is closed
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (nodes mid : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+    (part : Tree (K × V) × Bool) (new_root : ℕ) (short : Bool) (left : Leaves it.tree (links nodes) (links mid, new_root, short) part)
+    (same_items : items mid ≡ items nodes) (low : (h : ℕ) → Level h it.tree → Lowered h (is_red it.tree) part)
+    (ascending : Ascending cmp (flat part.0)) (gone : ℕ) (goes : Went {K = K} {V = V} NIL gone it.tree part.0)
+    (filled : Filled (items mid) part.0) where
+  gone_within : More gone part.0 it.tree → gone < length nodes
+  gone_within more =
+      let used = more.0 gone in
+      let itself = same_itself gone in
+      linked_within (omega only (used, itself))
+    where
+      linked_within : 1 ≤ uses gone it.tree → gone < length nodes
+      linked_within used =
+          let long = length_map link_of nodes in
+          let which : (gone < length nodes) ⊎ (length nodes ≤ gone) = omega in
+          elim which [
+            | inl below ↦ below
+            | inr past ↦ let none = outside (links nodes) it.tree it.linked gone (omega only (past, long)) in absurd (omega only (none, used))
+          ]
+
+  pub not_gone : gone ≡ NIL → (now : Sound cmp mid new_root) × (flat now.tree ≡ flat part.0)
+  not_gone none = elim goes [
+    | inl stays ↦ nothing_gone cmp nodes mid root it part new_root short left same_items low ascending stays.1
+    | inr more ↦
+      let below = gone_within more in
+      let long = length_map item_of nodes in
+      let there = has_some (items nodes) gone (omega only (below, long)) in
+      absurd (not_nil nodes (no_nil (links nodes) it.tree it.linked) gone {x = there.0} there.1 none)
+  ]
+
+  pub is_gone : gone ≢ NIL → (now : Gapped cmp mid gone new_root) × (flat now.tree ≡ flat part.0)
+  is_gone some = elim goes [
+    | inl stays ↦ absurd (some stays.0)
+    | inr more ↦
+      one_gone cmp nodes mid root it part new_root short left same_items low ascending gone (gone_within more) more filled
+  ]
+
+-- ---- For a key, and for the ends
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (nodes mid : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+    (new_root : ℕ) (short : Bool) (same_items : items mid ≡ items nodes) (gone : ℕ) where
+  filled_there : Filled (items mid) it.tree
+  filled_there = subst (λ e. Filled e it.tree) (sym same_items) it.filled
+
+  mod _ (query : K → Ordering) (follows : Follows {V = V} cmp query)
+      (left : Leaves it.tree (links nodes) (links mid, new_root, short) (cut NIL query it.tree))
+      (gone_is : gone ≡ place NIL query it.tree) where
+    is_removed : flat (cut NIL query it.tree).0 ≡ removed query (flat it.tree)
+    is_removed = flat_cut query NIL it.tree (split_of cmp query follows (flat it.tree) it.ascending)
+
+    ascends : Ascending cmp (flat (cut NIL query it.tree).0)
+    ascends = subst (Ascending cmp) (sym is_removed) (removed_ascending cmp query (flat it.tree) it.ascending)
+
+    goes_away : Went {K = K} {V = V} NIL gone it.tree (cut NIL query it.tree).0
+    goes_away = subst (λ e. Went {K = K} {V = V} NIL e it.tree (cut NIL query it.tree).0) (sym gone_is) (went query NIL it.tree)
+
+    pub key_absent : gone ≡ NIL → (now : Sound cmp mid new_root) × (flat now.tree ≡ removed query (flat it.tree))
+    key_absent none =
+        let (now, is) = not_gone cmp nodes mid root it (cut NIL query it.tree) new_root short left same_items
+              (λ h level. cut_low NIL query h it.tree it.shape.calm level) ascends gone goes_away
+              (cut_filled (items mid) query it.tree filled_there) none in
+        (now, is ∙ is_removed)
+
+    pub key_gone : gone ≢ NIL → (now : Gapped cmp mid gone new_root) × (flat now.tree ≡ removed query (flat it.tree))
+    key_gone some =
+        let (now, is) = is_gone cmp nodes mid root it (cut NIL query it.tree) new_root short left same_items
+              (λ h level. cut_low NIL query h it.tree it.shape.calm level) ascends gone goes_away
+              (cut_filled (items mid) query it.tree filled_there) some in
+        (now, is ∙ is_removed)
+
+  mod _ (side : Bool) (left : Leaves it.tree (links nodes) (links mid, new_root, short) (without_end side it.tree))
+      (gone_is : gone ≡ end_place NIL side it.tree) where
+    end_goes : Went {K = K} {V = V} NIL gone it.tree (without_end side it.tree).0
+    end_goes = by_tree it.tree (gone_is)
+      where
+        by_tree : (t : Tree (K × V)) → gone ≡ end_place NIL side t → Went {K = K} {V = V} NIL gone t (without_end side t).0
+        by_tree leaf is = inl (is, refl)
+        by_tree (node at red x l r) is =
+            inr (subst (λ e. More e (without_end side (node at red x l r)).0 (node at red x l r)) (sym is)
+              (end_went (λ _. Equal) NIL side (node at red x l r) λ e. grind only e))
+
+    mod _ (ascending : Ascending cmp (flat (without_end side it.tree).0)) where
+      pub end_absent : gone ≡ NIL → (now : Sound cmp mid new_root) × (flat now.tree ≡ flat (without_end side it.tree).0)
+      end_absent =
+          not_gone cmp nodes mid root it (without_end side it.tree) new_root short left same_items
+            (λ h level. without_end_low side h it.tree it.shape.calm level) ascending gone end_goes
+            (end_filled (items mid) side it.tree filled_there)
+
+      pub end_gone : gone ≢ NIL → (now : Gapped cmp mid gone new_root) × (flat now.tree ≡ flat (without_end side it.tree).0)
+      end_gone =
+          is_gone cmp nodes mid root it (without_end side it.tree) new_root short left same_items
+            (λ h level. without_end_low side h it.tree it.shape.calm level) ascending gone end_goes
+            (end_filled (items mid) side it.tree filled_there)
+
+    -- The pair at that place is the first or the last one.
+    pub end_pair : cond side (last (flat it.tree)) (first (flat it.tree)) ≡ get_elem? (items nodes) gone
+    end_pair = pair_at_end nodes it.tree it.linked it.tree it.filled side ∙ ap (get_elem? (items nodes)) (sym gone_is)

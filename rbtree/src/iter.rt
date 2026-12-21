@@ -1,0 +1,334 @@
+// Copyright 2026 The rbtree-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The pairs in the order of their keys, from both ends.
+
+ghost { from std.List use map };
+ghost { from Rattle.rbtree.specs.Walks use Walks, between };
+
+use crate::RBTree;
+use crate::nodes::Node;
+use crate::walk::{both_ends, seek_both, turn};
+use std::iter::FusedIterator;
+use std::marker::Model;
+use std::ops::Bound;
+
+/// The pairs whose keys are in a range. A contract sees those that are left.
+#[derive_where(Drop)]
+pub struct Range<'a, K, V> {
+    nodes: &'a [Node<K, V>],
+    root: usize,
+    /// The way to the next pair from the front, and from the back.
+    front: Vec<usize>,
+    back: Vec<usize>,
+
+    ghost walks: { Walks (specs.links nodes.now) root front back },
+}
+
+impl<'a, K, V> Model for Range<'a, K, V> {
+    ghost Value = { List (K × V) };
+    ghost Range = { λ nodes root front back. between nodes.now root front back };
+}
+
+impl<'a, K, V> Iterator for Range<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    ghost next_gives = { specs.iter.Lifted (specs.iter.YieldsFirstBy specs.both_seen) };
+    ghost remaining = { specs.remaining.from_first specs.both_seen };
+
+    #[inline]
+    fn next(&mut self) -> Option<(&'a K, &'a V)> {
+        let nodes = self.nodes;
+        let at = turn(nodes, &mut self.front, &mut self.back, false)?;
+        let node = &nodes[at];
+        Some((&node.key, &node.value))
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for Range<'a, K, V> {
+    ghost next_back_gives = { specs.iter.Lifted (specs.iter.YieldsLastBy specs.both_seen) };
+    ghost remaining_back = { specs.remaining.from_last specs.both_seen };
+
+    #[inline]
+    fn next_back(&mut self) -> Option<(&'a K, &'a V)> {
+        let nodes = self.nodes;
+        let at = turn(nodes, &mut self.back, &mut self.front, true)?;
+        let node = &nodes[at];
+        Some((&node.key, &node.value))
+    }
+}
+
+impl<'a, K, V> FusedIterator for Range<'a, K, V> {}
+
+/// All pairs. A contract sees those that are left.
+#[derive_where(Drop)]
+pub struct Iter<'a, K, V> {
+    pairs: Range<'a, K, V>,
+    left: usize,
+
+    ghost counted: { left ≡ length pairs },
+}
+
+impl<'a, K, V> Model for Iter<'a, K, V> {
+    ghost Value = { List (K × V) };
+    ghost Iter = { λ pairs left. pairs };
+}
+
+impl<'a, K, V> Iterator for Iter<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    ghost next_gives = { specs.iter.Lifted (specs.iter.YieldsFirstBy specs.both_seen) };
+    ghost remaining = { specs.remaining.from_first specs.both_seen };
+
+    #[inline]
+    fn next(&mut self) -> Option<(&'a K, &'a V)> {
+        let pair = self.pairs.next()?;
+        self.left -= 1;
+        Some(pair)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for Iter<'a, K, V> {
+    ghost next_back_gives = { specs.iter.Lifted (specs.iter.YieldsLastBy specs.both_seen) };
+    ghost remaining_back = { specs.remaining.from_last specs.both_seen };
+
+    #[inline]
+    fn next_back(&mut self) -> Option<(&'a K, &'a V)> {
+        let pair = self.pairs.next_back()?;
+        self.left -= 1;
+        Some(pair)
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for Iter<'a, K, V> {
+    ghost len_gives = { λ it len. len ≡ length it };
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.left
+    }
+}
+
+impl<'a, K, V> FusedIterator for Iter<'a, K, V> {}
+
+/// The keys, in order.
+#[derive_where(Drop)]
+pub struct Keys<'a, K, V> {
+    pairs: Iter<'a, K, V>,
+}
+
+impl<'a, K, V> Model for Keys<'a, K, V> {
+    ghost Value = { List K };
+    ghost Keys = { λ pairs. map (λ (pair : K × V). pair.0) pairs };
+}
+
+impl<'a, K, V> Iterator for Keys<'a, K, V> {
+    type Item = &'a K;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirstRef };
+    ghost remaining = { specs.remaining.from_first λ it. it.now };
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a K> {
+        match self.pairs.next() {
+            Some((key, _)) => Some(key),
+            None => None,
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.pairs.left, Some(self.pairs.left))
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for Keys<'a, K, V> {
+    ghost next_back_gives = { specs.iter.Lifted specs.iter.YieldsLastRef };
+    ghost remaining_back = { specs.remaining.from_last λ it. it.now };
+
+    #[inline]
+    fn next_back(&mut self) -> Option<&'a K> {
+        match self.pairs.next_back() {
+            Some((key, _)) => Some(key),
+            None => None,
+        }
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for Keys<'a, K, V> {
+    ghost len_gives = { λ it len. len ≡ length it };
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.pairs.left
+    }
+}
+
+impl<'a, K, V> FusedIterator for Keys<'a, K, V> {}
+
+/// The values, in the order of their keys.
+#[derive_where(Drop)]
+pub struct Values<'a, K, V> {
+    pairs: Iter<'a, K, V>,
+}
+
+impl<'a, K, V> Model for Values<'a, K, V> {
+    ghost Value = { List V };
+    ghost Values = { λ pairs. map (λ (pair : K × V). pair.1) pairs };
+}
+
+impl<'a, K, V> Iterator for Values<'a, K, V> {
+    type Item = &'a V;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirstRef };
+    ghost remaining = { specs.remaining.from_first λ it. it.now };
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a V> {
+        match self.pairs.next() {
+            Some((_, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.pairs.left, Some(self.pairs.left))
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for Values<'a, K, V> {
+    ghost next_back_gives = { specs.iter.Lifted specs.iter.YieldsLastRef };
+    ghost remaining_back = { specs.remaining.from_last λ it. it.now };
+
+    #[inline]
+    fn next_back(&mut self) -> Option<&'a V> {
+        match self.pairs.next_back() {
+            Some((_, value)) => Some(value),
+            None => None,
+        }
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for Values<'a, K, V> {
+    ghost len_gives = { λ it len. len ≡ length it };
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.pairs.left
+    }
+}
+
+impl<'a, K, V> FusedIterator for Values<'a, K, V> {}
+
+/// The pairs themselves. A contract sees those that are left.
+#[keyed_by(Ord)]
+#[derive(Drop)]
+pub struct IntoIter<K: Ord, V> {
+    map: RBTree<K, V>,
+}
+
+impl<K: Ord, V> Model for IntoIter<K, V> {
+    ghost Value = { List (K × V) };
+    ghost IntoIter = { λ map. map };
+}
+
+impl<K: Ord, V> Iterator for IntoIter<K, V> {
+    type Item = (K, V);
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    #[inline]
+    fn next(&mut self) -> Option<(K, V)> {
+        self.map.pop_first()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.map.len(), Some(self.map.len()))
+    }
+}
+
+impl<K: Ord, V> DoubleEndedIterator for IntoIter<K, V> {
+    ghost next_back_gives = { specs.iter.Lifted specs.iter.YieldsLast };
+    ghost remaining_back = { specs.remaining.from_last λ it. it };
+
+    #[inline]
+    fn next_back(&mut self) -> Option<(K, V)> {
+        self.map.pop_last()
+    }
+}
+
+impl<K: Ord, V> ExactSizeIterator for IntoIter<K, V> {
+    ghost len_gives = { λ it len. len ≡ length it };
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
+impl<K: Ord, V> FusedIterator for IntoIter<K, V> {}
+
+impl<K: Ord, V> RBTree<K, V> {
+    #[inline]
+    pub fn iter(&self) -> Iter<'_, K, V>
+        ensures { result ≡ self.now }
+    {
+        let (front, back) = both_ends(&self.nodes, self.root);
+        Iter { pairs: Range { nodes: &self.nodes, root: self.root, front, back }, left: self.nodes.len() }
+    }
+
+    #[inline]
+    pub fn keys(&self) -> Keys<'_, K, V>
+        ensures { result ≡ map (λ (pair : K × V). pair.0) self.now }
+    {
+        Keys { pairs: self.iter() }
+    }
+
+    #[inline]
+    pub fn values(&self) -> Values<'_, K, V>
+        ensures { result ≡ map (λ (pair : K × V). pair.1) self.now }
+    {
+        Values { pairs: self.iter() }
+    }
+
+    /// The pairs whose keys are between these ends. If the start comes after the end, there are none.
+    #[inline]
+    pub fn range(&self, ends: (Bound<&K>, Bound<&K>)) -> Range<'_, K, V>
+        ensures { result ≡ specs.in_range K-Ord.cmp (specs.bound.read ends.0) (specs.bound.read ends.1) self.now }
+    {
+        let (front, back) = seek_both(&self.nodes, self.root, ends.0, ends.1);
+        Range { nodes: &self.nodes, root: self.root, front, back }
+    }
+}
+
+impl<'a, K: Ord, V> IntoIterator for &'a RBTree<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = Iter<'a, K, V>;
+
+    ghost into_iter_gives = { λ it made. made ≡ it.now };
+
+    #[inline]
+    fn into_iter(self) -> Iter<'a, K, V> {
+        self.iter()
+    }
+}
+
+impl<K: Ord, V> IntoIterator for RBTree<K, V> {
+    type Item = (K, V);
+    type IntoIter = IntoIter<K, V>;
+
+    ghost into_iter_gives = { λ it made. made ≡ it };
+
+    #[inline]
+    fn into_iter(self) -> IntoIter<K, V> {
+        IntoIter { map: self }
+    }
+}

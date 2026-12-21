@@ -1,0 +1,145 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a map holds, and what each function does to that. A map is the list of its pairs, in the order
+-- of their keys. A query says how the key that is sought compares with a given one.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, is_eq
+from RattleOwnership.References use MutValue, RefValue
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use ◌≢◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub use Rattle.core.specs.Sequences.Slice.Bound as bound
+pub use Rattle.core.specs.Traits.Clone as clone
+pub use Rattle.core.specs.Traits.Iterator as iter
+pub use Rattle.core.specs.Traits.Iterator.Remaining as remaining
+
+pub mod Lemmas
+pub mod Links
+pub mod Trees
+pub mod Walks
+
+pub from Links use *
+pub from Trees use *
+pub from Walks use *
+pub from Rattle.std.specs use against
+from Rattle.rbtree.types use nodes-Node
+from native.List use length
+
+-- One of three values, for a key that comes before, at or after another.
+abbrev pub pick : {A : Type 0} → Ordering → (before at after : A) → A
+pick Less x _ _ = x
+pick Equal _ x _ = x
+pick Greater _ _ x = x
+
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each _ [] = Unit
+Each P (x ∷ rest) = P x × Each P rest
+
+mod _ {K V : Type 0} where
+  -- Each key comes before all later ones, so no key is there twice. Every map has this.
+  abbrev pub Ascending : (cmp : K → K → Ordering) → List (K × V) → Type 0
+  Ascending _ [] = Unit
+  Ascending cmp (pair ∷ rest) = Each (λ later. cmp pair.0 later.0 ≡ Less) rest × Ascending cmp rest
+
+  -- The pair whose key is the one that is sought.
+  abbrev pub found : (query : K → Ordering) → List (K × V) → Option (K × V)
+  found _ [] = none
+  found query (pair ∷ rest) = cond (is_eq (query pair.0)) (some pair) (found query rest)
+
+  -- A new pair goes before the first greater key. A key that is there stays, and gets the new value.
+  abbrev pub inserted : (query : K → Ordering) → K × V → List (K × V) → List (K × V)
+  inserted _ new [] = [ new ]
+  inserted query new (pair ∷ rest) =
+      pick (query pair.0) (new ∷ pair ∷ rest) ((pair.0, new.1) ∷ rest) (pair ∷ inserted query new rest)
+
+  abbrev pub removed : (query : K → Ordering) → List (K × V) → List (K × V)
+  removed _ [] = []
+  removed query (pair ∷ rest) = cond (is_eq (query pair.0)) rest (pair ∷ removed query rest)
+
+  -- The value under the key that is sought is now this.
+  abbrev pub changed : (query : K → Ordering) → V → List (K × V) → List (K × V)
+  changed _ _ [] = []
+  changed query value (pair ∷ rest) =
+      cond (is_eq (query pair.0)) ((pair.0, value) ∷ rest) (pair ∷ changed query value rest)
+
+mod _ {A : Type 0} where
+  abbrev pub is_some : Option A → Bool
+  is_some none = false
+  is_some (some _) = true
+
+  abbrev pub first : List A → Option A
+  first [] = none
+  first (x ∷ _) = some x
+
+  abbrev pub without_first : List A → List A
+  without_first [] = []
+  without_first (_ ∷ rest) = rest
+
+  abbrev pub last_or : Option A → List A → Option A
+  last_or other [] = other
+  last_or _ (x ∷ rest) = last_or (some x) rest
+
+  abbrev pub last : List A → Option A
+  last = last_or none
+
+  abbrev pub without_last : List A → List A
+  without_last [] = []
+  without_last (_ ∷ []) = []
+  without_last (x ∷ next ∷ rest) = x ∷ without_last (next ∷ rest)
+
+-- What a function lends, as a value.
+abbrev pub seen : {V : Type 0} → Option (RefValue V) → Option V
+seen none = none
+seen (some value) = some value.now
+
+mod _ {K V : Type 0} where
+  abbrev pub value_of : Option (K × V) → Option V
+  value_of none = none
+  value_of (some pair) = some pair.1
+
+  abbrev pub both_seen : RefValue K × RefValue V → K × V
+  both_seen pair = (pair.0.now, pair.1.now)
+
+  abbrev pub pair_seen : Option (RefValue K × RefValue V) → Option (K × V)
+  pair_seen none = none
+  pair_seen (some pair) = some (both_seen pair)
+
+  -- The value under the key is lent, and what the borrower leaves there is the key's value afterwards.
+  abbrev pub Lends : (old new : List (K × V)) (query : K → Ordering) → Option (MutValue V) → Type 0
+  Lends old new query none = (value_of (found query old) ≡ none) × (new ≡ old)
+  Lends old new query (some value) =
+      (value_of (found query old) ≡ some value.old) × (new ≡ changed query value.new old)
+
+-- What is true of the nodes of every map: they hold a red-black tree with the keys in order, each once.
+pub record Sound {K V : Type 0} (cmp : K → K → Ordering) (nodes : List (nodes-Node K V)) (root : ℕ) : Type 0 where
+  pub tree : Tree (K × V)
+  pub starts : root ≡ root_of tree
+  pub linked : Linked (links nodes) tree
+  pub filled : Filled (items nodes) tree
+  pub full : (p : ℕ) → p < length nodes → uses p tree ≡ 1
+  pub size : length (cells tree) ≡ length nodes
+  pub shape : RedBlack tree
+  pub ascending : Ascending cmp (flat tree)
+
+-- The same after a removal, while the place `gap` isn't used.
+pub record Gapped {K V : Type 0} (cmp : K → K → Ordering) (nodes : List (nodes-Node K V)) (gap root : ℕ) : Type 0 where
+  pub tree : Tree (K × V)
+  pub starts : root ≡ root_of tree
+  pub linked : Linked (links nodes) tree
+  pub filled : Filled (items nodes) tree
+  pub below : gap < length nodes
+  pub full : (p : ℕ) → p < length nodes → p ≢ gap → uses p tree ≡ 1
+  pub free : uses gap tree ≡ 0
+  pub size : suc (length (cells tree)) ≡ length nodes
+  pub shape : RedBlack tree
+  pub ascending : Ascending cmp (flat tree)
+
+-- A red-black tree has at most twice as many levels as the logarithm of one more than its size.
+abbrev pub IsLow : (levels size : ℕ) → Type 0
+IsLow levels size = 2 ^ levels ≤ (size + 1) * (size + 1)

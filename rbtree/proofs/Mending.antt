@@ -1,0 +1,230 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A repair of links does to the tree what the repair of a tree says.
+
+from RattleGenerated.Prelude use Bool, List, None, Some, false, not, refl, true, ℕ, ◌+◌, ◌-◌, ◌||◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
+from native.List use get_elem?, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link
+from Rattle.rbtree.specs.Links use
+    Kept, Linked, arm, dyed, fix, lean, lean_black, link_at, links, nowhere, red_at, root_of, same, uses
+from Rattle.rbtree.specs.Trees use Tree, far, fork, is_red, leaf, near, node
+from Rattle.rbtree.crate.proofs.Reading use away_after, or_away, or_here
+
+-- ---- Places
+
+pub same_itself : (x : ℕ) → same x x ≡ 1
+same_itself x = grind
+
+pub apart : (x y : ℕ) → same x y ≡ 0 → x ≢ y
+apart x y is e = grind
+
+pub same_apart : (x y : ℕ) → x ≢ y → same x y ≡ 0
+same_apart x y differs = grind
+
+pub same_flip : (x y : ℕ) → same x y ≡ same y x
+same_flip x y = grind
+
+mod _ {A : Type 0} where
+  -- ---- Both sides at once
+
+  pub uses_fork : (side : Bool) (p at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+      → uses p (fork side at red x n f) ≡ same p at + (uses p n + uses p f)
+  uses_fork false _ _ _ _ _ _ = refl
+  uses_fork true p at _ _ n f = omega
+
+  pub root_fork : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A) → root_of (fork side at red x n f) ≡ at
+  root_fork false _ _ _ _ _ = refl
+  root_fork true _ _ _ _ _ = refl
+
+  pub red_fork : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A) → is_red (fork side at red x n f) ≡ red
+  red_fork false _ _ _ _ _ = refl
+  red_fork true _ _ _ _ _ = refl
+
+  pub as_fork : (side : Bool) (at : ℕ) (red : Bool) (x : A) (l r : Tree A)
+      → node at red x l r ≡ fork side at red x (near side (node at red x l r)) (far side (node at red x l r))
+  as_fork false _ _ _ _ _ = refl
+  as_fork true _ _ _ _ _ = refl
+
+  mod _ (links : List nodes-Link) where
+    pub linked_fork : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+        → Linked links (fork side at red x n f)
+        → (get_elem? links at ≡ Some (arm side red (root_of n) (root_of f))) × Linked links n × Linked links f
+    linked_fork false _ _ _ _ _ it = it
+    linked_fork true _ _ _ _ _ it = (it.0, it.2, it.1)
+
+    pub fork_linked : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+        → get_elem? links at ≡ Some (arm side red (root_of n) (root_of f))
+        → Linked links n
+        → Linked links f
+        → Linked links (fork side at red x n f)
+    fork_linked false _ _ _ _ _ here n f = (here, n, f)
+    fork_linked true _ _ _ _ _ here n f = (here, f, n)
+
+    pub no_nil : (t : Tree A) → Linked links t → get_elem? links NIL ≡ None
+    no_nil leaf it = it
+    no_nil (node _ _ _ left _) it = no_nil left it.1
+
+    -- What the root's links are, for a leaf too.
+    abbrev pub Reads : Tree A → Type 0
+    Reads leaf = link_at links NIL ≡ nowhere
+    Reads (node at red _ left right) =
+        link_at links at ≡ record { left = root_of left; right = root_of right; red = red }
+
+    pub reads : (t : Tree A) → Linked links t → Reads t
+    reads leaf it = or_away links NIL nowhere it
+    reads (node at _ _ _ _) it = or_here links at nowhere it.0
+
+    pub reads_red : (t : Tree A) → Linked links t → red_at links (root_of t) ≡ is_red t
+    reads_red leaf it = ap (λ link. link.red) (reads leaf it)
+    reads_red (node at red x l r) it = ap (λ link. link.red) (reads (node at red x l r) it)
+
+    pub reads_fork : (side : Bool) (at : ℕ) (red : Bool) (x : A) (n f : Tree A)
+        → Linked links (fork side at red x n f)
+        → link_at links at ≡ arm side red (root_of n) (root_of f)
+    reads_fork side at red x n f it = or_here links at nowhere (linked_fork side at red x n f it).0
+
+  -- A write elsewhere leaves a tree as it is.
+  pub set_linked : (links : List nodes-Link) (at : ℕ) (link : nodes-Link) (t : Tree A)
+      → Linked links t
+      → uses at t ≡ 0
+      → Linked (set links at link) t
+  set_linked links at link leaf it _ = away_after links at NIL link it
+  set_linked links at link (node b _ _ left right) it none =
+      let differs : b ≢ at = λ e. apart at b (omega only none) (sym e) in
+      (at_set_other links at b link differs ∙ it.0, set_linked links at link left it.1 (omega only none),
+        set_linked links at link right it.2 (omega only none))
+
+  pub set_kept : (t : Tree A) (links : List nodes-Link) (at : ℕ) (link : nodes-Link)
+      → 1 ≤ uses at t
+      → Kept t links (set links at link)
+  set_kept t links at link used p none =
+      at_set_other links at p link λ e. let clash : uses at t ≡ 0 = subst (λ it. uses it t ≡ 0) e none in
+        omega only (clash, used)
+
+  pub kept_twice : (t : Tree A) (one two three : List nodes-Link) → Kept t one two → Kept t two three → Kept t one three
+  kept_twice _ _ _ _ first second p none = second p none ∙ first p none
+
+  -- ---- What each repair comes to, once it's known what the links are
+
+  -- What changed below one tree leaves another tree as it is, if they share no node.
+  pub kept_linked : (from t : Tree A) (old new : List nodes-Link)
+      → Kept from old new
+      → get_elem? new NIL ≡ None
+      → ((p : ℕ) → uses p from + uses p t ≤ 1)
+      → Linked old t
+      → Linked new t
+  kept_linked _ leaf _ _ _ ends _ _ = ends
+  kept_linked from (node at red x l r) old new kept ends apart it =
+      let here = apart at in
+      let itself = same_itself at in
+      (kept at (omega only (here, itself)) ∙ it.0,
+        kept_linked from l old new kept ends (λ p. let both = apart p in omega only both) it.1,
+        kept_linked from r old new kept ends (λ p. let both = apart p in omega only both) it.2)
+
+mod _ (links : List nodes-Link) (at b f : ℕ) where
+  pub fix_red : (side : Bool) → link_at links at ≡ arm side true b f → fix side links at ≡ (links, at)
+  fix_red false top = grind_qf only top
+  fix_red true top = grind_qf only top
+
+  pub fix_black : (side : Bool)
+      → link_at links at ≡ arm side false b f
+      → red_at links b ≡ false
+      → fix side links at ≡ (links, at)
+  fix_black false top below = grind_qf only (top, below)
+  fix_black true top below = grind_qf only (top, below)
+
+  mod _ (o c : ℕ) where
+    pub fix_calm : (side : Bool)
+        → link_at links at ≡ arm side false b f
+        → link_at links b ≡ arm side true o c
+        → red_at links o ≡ false
+        → red_at links c ≡ false
+        → fix side links at ≡ (links, at)
+    fix_calm false top below outer inner = grind_qf only (top, below, outer, inner)
+    fix_calm true top below outer inner = grind_qf only (top, below, outer, inner)
+
+    pub fix_dyes : (side : Bool)
+        → link_at links at ≡ arm side false b f
+        → link_at links b ≡ arm side true o c
+        → (red_at links c || red_at links o) ≡ true
+        → red_at links f ≡ true
+        → fix side links at
+          ≡ (set (set (set links b (arm side false o c)) f (dyed false (link_at links f))) at (arm side true b f), at)
+    fix_dyes false top below either beside = grind_qf only (top, below, either, beside)
+    fix_dyes true top below either beside = grind_qf only (top, below, either, beside)
+
+    pub fix_turns : (side : Bool)
+        → link_at links at ≡ arm side false b f
+        → link_at links b ≡ arm side true o c
+        → red_at links o ≡ true
+        → red_at links c ≡ false
+        → red_at links f ≡ false
+        → fix side links at ≡ (set (set links at (arm side true c f)) b (arm side false o at), b)
+    fix_turns false top below outer inner beside = grind_qf only (top, below, outer, inner, beside)
+    fix_turns true top below outer inner beside = grind_qf only (top, below, outer, inner, beside)
+
+    pub fix_turns_twice : (side : Bool) (m n : ℕ)
+        → link_at links at ≡ arm side false b f
+        → link_at links b ≡ arm side true o c
+        → link_at links c ≡ arm side true m n
+        → red_at links f ≡ false
+        → fix side links at
+          ≡ (set (set (set links b (arm side true o m)) at (arm side true n f)) c (arm side false b at), c)
+    fix_turns_twice false m n top below inner beside = grind_qf only (top, below, inner, beside)
+    fix_turns_twice true m n top below inner beside = grind_qf only (top, below, inner, beside)
+
+  mod _ (o c : ℕ) (red : Bool) where
+    pub lean_dyes : (side : Bool)
+        → link_at links at ≡ arm side red b f
+        → link_at links f ≡ arm side false c o
+        → red_at links o ≡ true
+        → lean_black side links at
+          ≡ (set (set (set links at (arm side false b c)) o (dyed false (link_at links o))) f (arm side red at o), f, false)
+    lean_dyes false top other outer = grind_qf only (top, other, outer)
+    lean_dyes true top other outer = grind_qf only (top, other, outer)
+
+    pub lean_turns_twice : (side : Bool) (m n : ℕ)
+        → link_at links at ≡ arm side red b f
+        → link_at links f ≡ arm side false c o
+        → red_at links o ≡ false
+        → link_at links c ≡ arm side true m n
+        → lean_black side links at
+          ≡ (set (set (set links at (arm side false b m)) f (arm side false n o)) c (arm side red at f), c, false)
+    lean_turns_twice false m n top other outer inner = grind_qf only (top, other, outer, inner)
+    lean_turns_twice true m n top other outer inner = grind_qf only (top, other, outer, inner)
+
+    pub lean_shortens : (side : Bool)
+        → link_at links at ≡ arm side red b f
+        → link_at links f ≡ arm side false c o
+        → red_at links o ≡ false
+        → red_at links c ≡ false
+        → f ≢ NIL
+        → lean_black side links at
+          ≡ (set (set links f (arm side true c o)) at (arm side false b f), at, not red)
+    lean_shortens false top other outer inner there = grind_qf only (top, other, outer, inner, there)
+    lean_shortens true top other outer inner there = grind_qf only (top, other, outer, inner, there)
+
+    pub lean_rolls : (side : Bool)
+        → link_at links at ≡ arm side red b f
+        → link_at links f ≡ arm side true c o
+        → let below = lean_black side (set links at (arm side true b c)) at in
+          lean side links at ≡ (set below.0 f (arm side false below.1 o), f, below.2)
+    lean_rolls false top other = grind_qf only (top, other)
+    lean_rolls true top other = grind_qf only (top, other)
+
+    pub lean_stays : (side : Bool)
+        → link_at links at ≡ arm side red b f
+        → red_at links f ≡ false
+        → lean side links at ≡ lean_black side links at
+    lean_stays false top other = grind_qf only (top, other)
+    lean_stays true top other = grind_qf only (top, other)
+
+  pub lean_leaf : (side red : Bool)
+      → link_at links at ≡ arm side red b NIL
+      → link_at links NIL ≡ nowhere
+      → lean_black side links at ≡ (links, at, false)
+  lean_leaf false _ top none = grind_qf only (top, none)
+  lean_leaf true _ top none = grind_qf only (top, none)

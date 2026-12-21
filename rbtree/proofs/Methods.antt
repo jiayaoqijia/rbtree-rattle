@@ -1,0 +1,1225 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for the map's methods.
+
+from RattleGenerated.Prelude use [], ◌∷◌
+from RattleGenerated.Prelude use ThisTarget
+mod Methods ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, eqb, false, inl, inr, length, not, refl, true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌,
+    ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, same_or_not
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering
+from native.List use get_elem?, get_elem?-eq-none, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Node
+from Rattle.rbtree.specs.Links use
+    Pointed, moved_place, Grows, IsTree, Leaves, Filled, Linked, Once, arm, dyed, item_of, items, link_at, link_of,
+    links, pairs, root_of, same, uses
+from Rattle.rbtree.specs.Trees use flat, cells, cut, far, height, near, place, without_end
+from Rattle.alloc.specs.Vec use swap_remove
+from Rattle.std.specs use against
+from Rattle.rbtree.specs use
+    Ascending, IsLow, Lends, Sound, changed, first, found, inserted, is_some, last, pair_seen, removed, seen,
+    value_of, without_first, without_last
+use Rattle.rbtree.crate.needs as needs
+from Rattle.rbtree.crate.proofs.Balance use height_bound
+from Rattle.rbtree.crate.proofs.Closing use
+    closed, place_finds, sound_height, sound_length, sound_once, sound_pairs, sound_tree
+from Rattle.rbtree.crate.proofs.Dressing use dressed_sound
+from Rattle.rbtree.crate.proofs.Flat use flat_length, found_place, height_size, without_first_flat, without_last_flat
+from Rattle.rbtree.crate.proofs.Growing use
+    grown_sound, outside_items, pushed_filled, pushed_item, pushed_link, pushed_linked, pushed_there
+from Rattle.rbtree.crate.proofs.Lists use
+    Follows, follows_itself, follows_query, inserted_there, split_of, without_first_ascending, without_last_ascending
+from Rattle.rbtree.crate.proofs.Mending use no_nil
+from Rattle.rbtree.crate.proofs.Moving use linked_place
+from Rattle.rbtree.crate.proofs.Places use outside, place_used
+from Rattle.rbtree.crate.proofs.Reading use at_map, length_map, mapped
+from Rattle.rbtree.crate.proofs.Shrinking use end_absent, end_gone, end_pair, key_absent, key_gone, last_goes, swaps
+from Rattle.rbtree.crate.proofs.Walking use last_place, not_nil, other_place, pointed_away, pointed_root
+from native.List use length-append
+
+grow_powers : (a b : ℕ) → a ≤ b → 2 ^ a ≤ 2 ^ b
+grow_powers zero b _ = let some = one_power b in omega only some
+  where
+    one_power : (b : ℕ) → 1 ≤ 2 ^ b
+    one_power zero = omega
+    one_power (suc b) = let later = one_power b in omega only later
+grow_powers (suc a) zero less = absurd (omega only less)
+grow_powers (suc a) (suc b) less = let later = grow_powers a b (omega only less) in omega only later
+
+-- ---- What a lookup finds
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (nodes : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+    (query : K → Ordering) (follows : Follows {V = V} cmp query) where
+  outside_map : get_elem? (items nodes) NIL ≡ None
+  outside_map = outside_items nodes (no_nil (links nodes) it.tree it.linked)
+
+  looked : (at : ℕ) → at ≡ place NIL query it.tree → mapped item_of (get_elem? nodes at) ≡ found query (pairs nodes root)
+  looked at at_is =
+      sym (at_map item_of nodes at)
+      ∙ ap (get_elem? (items nodes)) at_is
+      ∙ found_place query (items nodes) NIL it.tree outside_map it.filled (split_of cmp query follows (flat it.tree) it.ascending)
+      ∙ ap (found query) (sym (sound_pairs cmp nodes root it))
+
+  used_or_nil : (at : ℕ) → at ≡ place NIL query it.tree → (at ≡ NIL) ⊎ (at < length nodes)
+  used_or_nil at at_is = elim (place_used query NIL it.tree) [
+    | inl none ↦ inl (at_is ∙ none)
+    | inr used ↦
+      let long = length_map link_of nodes in
+      let within = linked_place (links nodes) (place NIL query it.tree) it.tree it.linked used in
+      inr (omega only (at_is, within, long))
+  ]
+
+  -- The place is `NIL` exactly if there is no such key.
+  looked_some : (at : ℕ) → at ≡ place NIL query it.tree → not (eqb at NIL) ≡ is_some (found query (pairs nodes root))
+  looked_some at at_is = by_get (get_elem? nodes at) refl
+    where
+      by_get : (got : Option (nodes-Node K V)) → get_elem? nodes at ≡ got
+          → not (eqb at NIL) ≡ is_some (found query (pairs nodes root))
+      by_get None none =
+          let absent : found query (pairs nodes root) ≡ None = sym (looked at at_is) ∙ ap (mapped item_of) none in
+          let is_nil : at ≡ NIL = elim (used_or_nil at at_is) [
+            | inl is ↦ is
+            | inr below ↦ let there = has_some nodes at below in absurd (grind only (none, there.1))
+          ] in
+          let one : not (eqb at NIL) ≡ false = grind only is_nil in
+          one ∙ ap is_some (sym absent)
+      by_get (Some n) some =
+          let present : found query (pairs nodes root) ≡ Some (n.key, n.value) =
+            sym (looked at at_is) ∙ ap (mapped item_of) some in
+          let real = not_nil nodes (no_nil (links nodes) it.tree it.linked) at {x = (n.key, n.value)}
+                (at_map item_of nodes at ∙ ap (mapped item_of) some) in
+          let one : not (eqb at NIL) ≡ true = grind only real in
+          one ∙ ap is_some (sym present)
+
+  looked_low : (steps : ℕ) → steps ≤ height it.tree → IsLow steps (length (pairs nodes root))
+  looked_low steps few =
+      let bound = height_bound it.tree it.shape in
+      let long : length (cells it.tree) ≡ length (pairs nodes root) =
+        sym (flat_length it.tree) ∙ ap length (sym (sound_pairs cmp nodes root it)) in
+      let less : 2 ^ steps ≤ 2 ^ height it.tree = grow_powers steps (height it.tree) few in
+      let same = ap (λ e. (e + 1) * (e + 1)) long in
+      omega only (less, bound, same)
+
+-- ---- Questions
+
+pub impl-RBTree-K-V-len-returns {𝓁} : needs.impl-RBTree-K-V-len-returns-goal {𝓁}
+impl-RBTree-K-V-len-returns g known =
+    known.len.ensures.value
+    ∙ sym (sound_length g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+    ∙ ap length (sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-len-returns-clause-ascending {𝓁} : needs.impl-RBTree-K-V-len-returns-clause-ascending-goal {𝓁}
+impl-RBTree-K-V-len-returns-clause-ascending g known =
+    let it = known.invariant_of-self.sound in
+    subst (Ascending g.K-Ord.cmp)
+      (sym (sound_pairs g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root it) ∙ sym known.fields_of-self.is)
+      it.ascending
+
+pub impl-RBTree-K-V-is_empty-returns {𝓁} : needs.impl-RBTree-K-V-is_empty-returns-goal {𝓁}
+impl-RBTree-K-V-is_empty-returns g known =
+    known.is_empty.ensures.value
+    ∙ ap (λ e. eqb e 0)
+      (sym (sound_length g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+        ∙ ap length (sym known.fields_of-self.is))
+
+pub impl-RBTree-K-V-get_key_value-find-at-requires {𝓁} : needs.impl-RBTree-K-V-get_key_value-find-at-requires-goal {𝓁}
+impl-RBTree-K-V-get_key_value-find-at-requires g known =
+    subst (λ e. IsTree e known.fields_of-self.root) (sym known.deref.ensures.value)
+      (sound_tree g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+pub impl-RBTree-K-V-get-find-at-requires {𝓁} : needs.impl-RBTree-K-V-get-find-at-requires-goal {𝓁}
+impl-RBTree-K-V-get-find-at-requires g known =
+    subst (λ e. IsTree e known.fields_of-self.root) (sym known.deref.ensures.value)
+      (sound_tree g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+pub impl-RBTree-K-V-get_mut-find-at-requires {𝓁} : needs.impl-RBTree-K-V-get_mut-find-at-requires-goal {𝓁}
+impl-RBTree-K-V-get_mut-find-at-requires g known =
+    subst (λ e. IsTree e known.fields_of-self.root) (sym known.deref.ensures.value)
+      (sound_tree g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+pub impl-RBTree-K-V-contains_key-find-at-requires {𝓁} : needs.impl-RBTree-K-V-contains_key-find-at-requires-goal {𝓁}
+impl-RBTree-K-V-contains_key-find-at-requires g known =
+    subst (λ e. IsTree e known.fields_of-self.root) (sym known.deref.ensures.value)
+      (sound_tree g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+pub impl-RBTree-K-V-comparisons-find-steps-requires {𝓁} : needs.impl-RBTree-K-V-comparisons-find-steps-requires-goal {𝓁}
+impl-RBTree-K-V-comparisons-find-steps-requires g known =
+    subst (λ e. IsTree e known.fields_of-self.root) (sym known.deref.ensures.value)
+      (sound_tree g.K-Ord.cmp known.fields_of-self.nodes known.fields_of-self.root known.invariant_of-self.sound)
+
+mod _ {K V Q : Type 0} (cmp : K → K → Ordering) (query_cmp : Q → Q → Ordering) (borrowed : K → Q)
+    (order : IsTotalOrder query_cmp) (keeps : (x y : K) → query_cmp (borrowed x) (borrowed y) ≡ cmp x y) (key : Q) where
+  follows_key : Follows {V = V} cmp (against query_cmp borrowed key)
+  follows_key = follows_query {V = V} cmp query_cmp borrowed order keeps key
+
+pub impl-RBTree-K-V-contains_key-returns {𝓁} : needs.impl-RBTree-K-V-contains_key-returns-goal {𝓁}
+impl-RBTree-K-V-contains_key-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let at = known.find-at.result.0 in
+    let at_is : at ≡ place NIL query it.tree =
+      (known.find-at.ensures.finds it.tree
+        (subst (λ e. Linked (links e) it.tree) (sym known.deref.ensures.value) it.linked)
+        (subst (λ e. Filled (items e) it.tree) (sym known.deref.ensures.value) it.filled) it.starts).0 in
+    looked_some g.K-Ord.cmp nodes root it query follows at at_is
+    ∙ ap (λ e. is_some (found query e)) (sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-comparisons-returns {𝓁} : needs.impl-RBTree-K-V-comparisons-returns-goal {𝓁}
+impl-RBTree-K-V-comparisons-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let few =
+      (known.find-steps.ensures.finds it.tree
+        (subst (λ e. Linked (links e) it.tree) (sym known.deref.ensures.value) it.linked)
+        (subst (λ e. Filled (items e) it.tree) (sym known.deref.ensures.value) it.filled) it.starts).1 in
+    subst (λ e. IsLow known.find-steps.result.1 (length e)) (sym known.fields_of-self.is)
+      (looked_low g.K-Ord.cmp nodes root it query follows known.find-steps.result.1 few)
+
+pub impl-RBTree-K-V-get_key_value-returns {𝓁} : needs.impl-RBTree-K-V-get_key_value-returns-goal {𝓁}
+impl-RBTree-K-V-get_key_value-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let at = known.find-at.result.0 in
+    let at_is : at ≡ place NIL query it.tree =
+      (known.find-at.ensures.finds it.tree
+        (subst (λ e. Linked (links e) it.tree) (sym known.deref.ensures.value) it.linked)
+        (subst (λ e. Filled (items e) it.tree) (sym known.deref.ensures.value) it.filled) it.starts).0 in
+    let looks = looked g.K-Ord.cmp nodes root it query follows at at_is in
+    elim known.match-get.branch [
+      | inl way ↦
+        let there : get_elem? nodes at ≡ Some way.in-Some.field-0.now =
+          ap (λ e. get_elem? e at) (sym known.deref-2.ensures.value) ∙ grind_qf only (known.get.ensures.value, way.in-Some.is) in
+        ap pair_seen way.value-is
+        ∙ ap (mapped item_of) (sym there) ∙ looks
+        ∙ ap (found query) (sym known.fields_of-self.is)
+      | inr way ↦
+        let none : get_elem? nodes at ≡ None =
+          ap (λ e. get_elem? e at) (sym known.deref-2.ensures.value)
+          ∙ get_elem?-eq-none known.deref-2.result.now (grind only (known.get.ensures.value, way.in-None.is)) in
+        ap pair_seen way.value-is
+        ∙ ap (mapped item_of) (sym none) ∙ looks
+        ∙ ap (found query) (sym known.fields_of-self.is)
+    ]
+
+pub impl-RBTree-K-V-get-returns {𝓁} : needs.impl-RBTree-K-V-get-returns-goal {𝓁}
+impl-RBTree-K-V-get-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let at = known.find-at.result.0 in
+    let at_is : at ≡ place NIL query it.tree =
+      (known.find-at.ensures.finds it.tree
+        (subst (λ e. Linked (links e) it.tree) (sym known.deref.ensures.value) it.linked)
+        (subst (λ e. Filled (items e) it.tree) (sym known.deref.ensures.value) it.filled) it.starts).0 in
+    let looks = looked g.K-Ord.cmp nodes root it query follows at at_is in
+    elim known.match-get.branch [
+      | inl way ↦
+        let there : get_elem? nodes at ≡ Some way.in-Some.field-0.now =
+          ap (λ e. get_elem? e at) (sym known.deref-2.ensures.value) ∙ grind_qf only (known.get.ensures.value, way.in-Some.is) in
+        ap seen way.value-is
+        ∙ ap value_of (ap (mapped item_of) (sym there) ∙ looks)
+        ∙ ap (λ e. value_of (found query e)) (sym known.fields_of-self.is)
+      | inr way ↦
+        let none : get_elem? nodes at ≡ None =
+          ap (λ e. get_elem? e at) (sym known.deref-2.ensures.value)
+          ∙ get_elem?-eq-none known.deref-2.result.now (grind only (known.get.ensures.value, way.in-None.is)) in
+        ap seen way.value-is
+        ∙ ap value_of (ap (mapped item_of) (sym none) ∙ looks)
+        ∙ ap (λ e. value_of (found query e)) (sym known.fields_of-self.is)
+    ]
+
+-- ---- Lending a value
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (nodes now : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+    (query : K → Ordering) (follows : Follows {V = V} cmp query) (at : ℕ) (at_is : at ≡ place NIL query it.tree) where
+  -- One value is written, or nothing.
+  Written : Option (nodes-Node K V) → V → Type 0
+  Written None _ = now ≡ nodes
+  Written (Some n) value = now ≡ set nodes at (record { key = n.key; value = value; link = n.link })
+
+  lent_sound : (n : nodes-Node K V) (value : V) → get_elem? nodes at ≡ Some n
+      → now ≡ set nodes at (record { key = n.key; value = value; link = n.link })
+      → (got : Sound cmp now root) × (pairs now root ≡ changed query value (pairs nodes root))
+  lent_sound n value there is =
+      let (got, got_is) = dressed_sound query value cmp nodes root it follows at at_is there in
+      let both : (e : List (nodes-Node K V)) → now ≡ e → (e_sound : Sound cmp e root) → flat e_sound.tree ≡ changed query value (flat it.tree)
+            → (got : Sound cmp now root) × (pairs now root ≡ changed query value (pairs nodes root)) =
+        λ e is s s_is.
+          (subst (λ e. Sound cmp e root) (sym is) s,
+            ap (λ e. pairs e root) is ∙ sound_pairs cmp e root s ∙ s_is
+            ∙ ap (changed query value) (sym (sound_pairs cmp nodes root it))) in
+      both (set nodes at (record { key = n.key; value = value; link = n.link })) is got got_is
+
+pub impl-RBTree-K-V-get_mut-invariant_of-self {𝓁} : needs.impl-RBTree-K-V-get_mut-invariant_of-self-goal {𝓁}
+impl-RBTree-K-V-get_mut-invariant_of-self g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let at = known.find-at.result.0 in
+    let at_is : at ≡ place NIL query it.tree =
+      (known.find-at.ensures.finds it.tree
+        (subst (λ e. Linked (links e) it.tree) (sym known.deref.ensures.value) it.linked)
+        (subst (λ e. Filled (items e) it.tree) (sym known.deref.ensures.value) it.filled) it.starts).0 in
+    elim known.match-get_mut.branch [
+      | inl way ↦
+        let there : get_elem? nodes at ≡ Some way.in-Some.field-0.old =
+          ap (λ e. get_elem? e at) (sym known.deref_mut.ensures.before) ∙ grind_qf only (known.get_mut.ensures.value, way.in-Some.is) in
+        let put : known.deref_mut.result.new ≡ set known.deref_mut.result.old at way.in-Some.field-0.new =
+          grind_qf only (known.get_mut.ensures.value, way.in-Some.is) in
+        let written = sym known.deref_mut.ensures.after ∙ put ∙ ap (λ e. set e at way.in-Some.field-0.new) known.deref_mut.ensures.before
+              ∙ ap (set nodes at) way.end-node in
+        let got = lent_sound g.K-Ord.cmp nodes known.borrow-deref_mut.new root it query follows at at_is
+              way.in-Some.field-0.old way.borrow-value.new there written in
+        record { sound = got.0 }
+      | inr way ↦
+        let kept : known.deref_mut.result.new ≡ known.deref_mut.result.old =
+          grind_qf only (known.get_mut.ensures.value, way.in-None.is) in
+        let same : known.borrow-deref_mut.new ≡ nodes =
+          sym known.deref_mut.ensures.after ∙ kept ∙ known.deref_mut.ensures.before in
+        record { sound = subst (λ e. Sound g.K-Ord.cmp e root) (sym same) it }
+    ]
+
+pub impl-RBTree-K-V-get_mut-returns {𝓁} : needs.impl-RBTree-K-V-get_mut-returns-goal {𝓁}
+impl-RBTree-K-V-get_mut-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let at = known.find-at.result.0 in
+    let at_is : at ≡ place NIL query it.tree =
+      (known.find-at.ensures.finds it.tree
+        (subst (λ e. Linked (links e) it.tree) (sym known.deref.ensures.value) it.linked)
+        (subst (λ e. Filled (items e) it.tree) (sym known.deref.ensures.value) it.filled) it.starts).0 in
+    let looks = looked g.K-Ord.cmp nodes root it query follows at at_is in
+    let old_is = known.fields_of-self.is in
+    elim known.match-get_mut.branch [
+      | inl way ↦
+        let there : get_elem? nodes at ≡ Some way.in-Some.field-0.old =
+          ap (λ e. get_elem? e at) (sym known.deref_mut.ensures.before) ∙ grind_qf only (known.get_mut.ensures.value, way.in-Some.is) in
+        let put : known.deref_mut.result.new ≡ set known.deref_mut.result.old at way.in-Some.field-0.new =
+          grind_qf only (known.get_mut.ensures.value, way.in-Some.is) in
+        let written = sym known.deref_mut.ensures.after ∙ put ∙ ap (λ e. set e at way.in-Some.field-0.new) known.deref_mut.ensures.before
+              ∙ ap (set nodes at) way.end-node in
+        let got = lent_sound g.K-Ord.cmp nodes known.borrow-deref_mut.new root it query follows at at_is
+              way.in-Some.field-0.old way.borrow-value.new there written in
+        subst (Lends known.args.self.old known.args.self.new query) (sym way.value-2-is)
+          (ap (λ e. value_of (found query e)) old_is ∙ ap value_of (sym looks ∙ ap (mapped item_of) there),
+            known.end-self ∙ got.1 ∙ ap (changed query way.borrow-value.new) (sym old_is))
+      | inr way ↦
+        let kept : known.deref_mut.result.new ≡ known.deref_mut.result.old =
+          grind_qf only (known.get_mut.ensures.value, way.in-None.is) in
+        let same : known.borrow-deref_mut.new ≡ nodes =
+          sym known.deref_mut.ensures.after ∙ kept ∙ known.deref_mut.ensures.before in
+        let none : get_elem? nodes at ≡ None =
+          ap (λ e. get_elem? e at) (sym known.deref_mut.ensures.before)
+          ∙ get_elem?-eq-none known.deref_mut.result.old (grind only (known.get_mut.ensures.value, way.in-None.is)) in
+        subst (Lends known.args.self.old known.args.self.new query) (sym way.value-2-is)
+          (ap (λ e. value_of (found query e)) old_is ∙ ap value_of (sym looks ∙ ap (mapped item_of) none),
+            known.end-self ∙ ap (λ e. pairs e root) same ∙ sym old_is)
+    ]
+
+-- ---- Inserting
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (order : IsTotalOrder cmp) (nodes : List (nodes-Node K V)) (root : ℕ)
+    (it : Sound cmp nodes root) (key : K) (value : V) (mid : List (nodes-Node K V))
+    (mid_is : mid ≡ nodes ++ [ record { key = key; value = value; link = record { left = NIL; right = NIL; red = true } } ])
+    (room : length mid ≤ NIL) (new : ℕ) (new_is : new ≡ length nodes) where
+  abbrev added : nodes-Node K V
+  added = record { key = key; value = value; link = record { left = NIL; right = NIL; red = true } }
+
+  fits : length nodes < NIL
+  fits = let sizes = ap length mid_is ∙ length-append nodes [ added ] in omega only (sizes, room)
+
+  mid_linked : Linked (links mid) it.tree
+  mid_linked = subst (λ e. Linked (links e) it.tree) (sym mid_is) (pushed_linked nodes added fits it.tree it.linked)
+
+  mid_filled : Filled (items mid) it.tree
+  mid_filled = subst (λ e. Filled (items e) it.tree) (sym mid_is) (pushed_filled nodes added fits it.tree it.filled)
+
+  mid_tree : IsTree mid root
+  mid_tree =
+      let high = sound_height cmp nodes root it in
+      let sizes = ap length mid_is ∙ length-append nodes [ added ] in
+      (it.tree, mid_linked, it.starts, omega only (high, sizes))
+
+  mid_item : get_elem? (items mid) new ≡ Some (key, value)
+  mid_item = ap (λ e. get_elem? (items e) new) mid_is ∙ ap (get_elem? (items (nodes ++ [ added ]))) new_is ∙ pushed_item nodes added fits
+
+  mid_link : get_elem? (links mid) new ≡ Some (arm false true NIL NIL)
+  mid_link = ap (λ e. get_elem? (links e) new) mid_is ∙ ap (get_elem? (links (nodes ++ [ added ]))) new_is ∙ pushed_link nodes added fits
+
+  mid_alone : uses new it.tree ≡ 0
+  mid_alone = outside (links nodes) it.tree it.linked new (let long = length_map link_of nodes in omega only (long, new_is))
+
+  -- The new node goes again, since its key is there.
+  mid_back : (after : List (nodes-Node K V)) (gone : nodes-Node K V) → after ≡ swap_remove mid new gone → after ≡ nodes
+  mid_back after gone is =
+      is ∙ ap (λ e. swap_remove e new gone) mid_is ∙ ap (λ e. swap_remove (nodes ++ [ added ]) e gone) new_is
+      ∙ last_goes nodes added gone
+
+  mid_gone : (gone : nodes-Node K V) → get_elem? mid new ≡ Some gone → gone ≡ added
+  mid_gone gone is =
+      grind only (sym is ∙ ap (λ e. get_elem? e new) mid_is ∙ ap (get_elem? (nodes ++ [ added ])) new_is ∙ pushed_there nodes added fits)
+
+  same_there : (same : ℕ) → same ≡ place NIL (cmp key) it.tree → same ≢ NIL → same < length nodes
+  same_there same is real = elim (used_or_nil cmp nodes root it (cmp key) (follows_itself {V = V} cmp order key) same is) [
+    | inl none ↦ absurd (real none)
+    | inr below ↦ below
+  ]
+
+pub impl-RBTree-K-V-insert-grow-grown-requires-clause-tree {𝓁} : needs.impl-RBTree-K-V-insert-grow-grown-requires-clause-tree-goal {𝓁}
+impl-RBTree-K-V-insert-grow-grown-requires-clause-tree g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    mid_tree cmp order nodes root it key value mid mid_is room new new_is
+
+pub impl-RBTree-K-V-insert-in_bounds-value {𝓁} : needs.impl-RBTree-K-V-insert-in_bounds-value-goal {𝓁}
+impl-RBTree-K-V-insert-in_bounds-value g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    let same_is : known.grow-grown.result.same ≡ place NIL (cmp key) it.tree =
+      known.grow-grown.ensures.finds it.tree (key, value)
+        (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+        (mid_filled cmp order nodes root it key value mid mid_is room new new_is) it.starts
+        (mid_item cmp order nodes root it key value mid mid_is room new new_is) in
+    let real = known.if-same-ne18446744073709551615.is in
+    let same = known.grow-grown.result.same in
+    let stays : known.borrow-deref_mut.new ≡ mid = sym known.deref_mut.ensures.after ∙ known.grow-grown.ensures.stays real in
+    let back : known.borrow-swap_remove.new ≡ nodes =
+      mid_back cmp order nodes root it key value mid mid_is room new new_is known.borrow-swap_remove.new known.swap_remove-value.result
+        (known.swap_remove-value.ensures.rest ∙ ap (λ e. swap_remove e new known.swap_remove-value.result) stays) in
+    let below = same_there cmp order nodes root it key value mid mid_is room new new_is same same_is real in
+    subst (λ e. same < length e) (sym (known.deref_mut-then-same-ne18446744073709551615.ensures.before ∙ back)) below
+
+pub impl-RBTree-K-V-insert-invariant_of-self {𝓁} : needs.impl-RBTree-K-V-insert-invariant_of-self-goal {𝓁}
+impl-RBTree-K-V-insert-invariant_of-self g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    let same_is : known.grow-grown.result.same ≡ place NIL (cmp key) it.tree =
+      known.grow-grown.ensures.finds it.tree (key, value)
+        (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+        (mid_filled cmp order nodes root it key value mid mid_is room new new_is) it.starts
+        (mid_item cmp order nodes root it key value mid mid_is room new new_is) in
+    let real = known.if-same-ne18446744073709551615.is in
+    let same = known.grow-grown.result.same in
+    let stays : known.borrow-deref_mut.new ≡ mid = sym known.deref_mut.ensures.after ∙ known.grow-grown.ensures.stays real in
+    let back : known.borrow-swap_remove.new ≡ nodes =
+      mid_back cmp order nodes root it key value mid mid_is room new new_is known.borrow-swap_remove.new known.swap_remove-value.result
+        (known.swap_remove-value.ensures.rest ∙ ap (λ e. swap_remove e new known.swap_remove-value.result) stays) in
+    let old_there : get_elem? nodes same ≡ Some known.element-value.value =
+      ap (λ e. get_elem? e same) (sym (known.deref_mut-then-same-ne18446744073709551615.ensures.before ∙ back)) ∙ known.element-value.is in
+    let gone_is : known.swap_remove-value.result ≡ record { key = key; value = value; link = record { left = NIL; right = NIL; red = true } } =
+      mid_gone cmp order nodes root it key value mid mid_is room new new_is known.swap_remove-value.result
+        (ap (λ e. get_elem? e new) (sym stays) ∙ known.swap_remove-value.ensures.value) in
+    let new_value : known.borrow-replace.new ≡ value =
+      known.replace.ensures.unnamed-2 ∙ ap (λ (e : nodes-Node g.K.Value g.V.Value). e.value) gone_is in
+    let written = sym known.deref_mut-then-same-ne18446744073709551615.ensures.after ∙ known.end-value
+          ∙ ap (λ e. set e same (record { key = known.element-value.value.key; value = known.borrow-replace.new; link = known.element-value.value.link }))
+              (known.deref_mut-then-same-ne18446744073709551615.ensures.before ∙ back)
+          ∙ ap (λ e. set nodes same (record { key = known.element-value.value.key; value = e; link = known.element-value.value.link })) new_value in
+    let follows = follows_itself {V = g.V.Value} cmp order key in
+    let got = lent_sound cmp nodes known.borrow-deref_mut-then-same-ne18446744073709551615.new root it (cmp key) follows same same_is known.element-value.value value
+          old_there written in
+    record { sound = got.0 }
+
+pub impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615 {𝓁} : needs.impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615-goal {𝓁}
+impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    let same_is : known.grow-grown.result.same ≡ place NIL (cmp key) it.tree =
+      known.grow-grown.ensures.finds it.tree (key, value)
+        (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+        (mid_filled cmp order nodes root it key value mid mid_is room new new_is) it.starts
+        (mid_item cmp order nodes root it key value mid mid_is room new new_is) in
+    let real = known.if-same-ne18446744073709551615.is in
+    let same = known.grow-grown.result.same in
+    let stays : known.borrow-deref_mut.new ≡ mid = sym known.deref_mut.ensures.after ∙ known.grow-grown.ensures.stays real in
+    let back : known.borrow-swap_remove.new ≡ nodes =
+      mid_back cmp order nodes root it key value mid mid_is room new new_is known.borrow-swap_remove.new known.swap_remove-value.result
+        (known.swap_remove-value.ensures.rest ∙ ap (λ e. swap_remove e new known.swap_remove-value.result) stays) in
+    let old_there : get_elem? nodes same ≡ Some known.element-value.value =
+      ap (λ e. get_elem? e same) (sym (known.deref_mut-then-same-ne18446744073709551615.ensures.before ∙ back)) ∙ known.element-value.is in
+    let gone_is : known.swap_remove-value.result ≡ record { key = key; value = value; link = record { left = NIL; right = NIL; red = true } } =
+      mid_gone cmp order nodes root it key value mid mid_is room new new_is known.swap_remove-value.result
+        (ap (λ e. get_elem? e new) (sym stays) ∙ known.swap_remove-value.ensures.value) in
+    let new_value : known.borrow-replace.new ≡ value =
+      known.replace.ensures.unnamed-2 ∙ ap (λ (e : nodes-Node g.K.Value g.V.Value). e.value) gone_is in
+    let written = sym known.deref_mut-then-same-ne18446744073709551615.ensures.after ∙ known.end-value
+          ∙ ap (λ e. set e same (record { key = known.element-value.value.key; value = known.borrow-replace.new; link = known.element-value.value.link }))
+              (known.deref_mut-then-same-ne18446744073709551615.ensures.before ∙ back)
+          ∙ ap (λ e. set nodes same (record { key = known.element-value.value.key; value = e; link = known.element-value.value.link })) new_value in
+    let follows = follows_itself {V = g.V.Value} cmp order key in
+    let got = lent_sound cmp nodes known.borrow-deref_mut-then-same-ne18446744073709551615.new root it (cmp key) follows same same_is known.element-value.value value
+          old_there written in
+    let looks = looked cmp nodes root it (cmp key) (follows_itself {V = g.V.Value} cmp order key) known.grow-grown.result.same same_is in
+    ap (λ e. Some e) known.replace.ensures.value
+    ∙ ap value_of (ap (mapped item_of) (sym old_there) ∙ looks)
+    ∙ ap (λ e. value_of (found (cmp key) e)) (sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615-clause-inserts {𝓁} : needs.impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615-clause-inserts-goal {𝓁}
+impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615-clause-inserts g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    let same_is : known.grow-grown.result.same ≡ place NIL (cmp key) it.tree =
+      known.grow-grown.ensures.finds it.tree (key, value)
+        (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+        (mid_filled cmp order nodes root it key value mid mid_is room new new_is) it.starts
+        (mid_item cmp order nodes root it key value mid mid_is room new new_is) in
+    let real = known.if-same-ne18446744073709551615.is in
+    let same = known.grow-grown.result.same in
+    let stays : known.borrow-deref_mut.new ≡ mid = sym known.deref_mut.ensures.after ∙ known.grow-grown.ensures.stays real in
+    let back : known.borrow-swap_remove.new ≡ nodes =
+      mid_back cmp order nodes root it key value mid mid_is room new new_is known.borrow-swap_remove.new known.swap_remove-value.result
+        (known.swap_remove-value.ensures.rest ∙ ap (λ e. swap_remove e new known.swap_remove-value.result) stays) in
+    let old_there : get_elem? nodes same ≡ Some known.element-value.value =
+      ap (λ e. get_elem? e same) (sym (known.deref_mut-then-same-ne18446744073709551615.ensures.before ∙ back)) ∙ known.element-value.is in
+    let gone_is : known.swap_remove-value.result ≡ record { key = key; value = value; link = record { left = NIL; right = NIL; red = true } } =
+      mid_gone cmp order nodes root it key value mid mid_is room new new_is known.swap_remove-value.result
+        (ap (λ e. get_elem? e new) (sym stays) ∙ known.swap_remove-value.ensures.value) in
+    let new_value : known.borrow-replace.new ≡ value =
+      known.replace.ensures.unnamed-2 ∙ ap (λ (e : nodes-Node g.K.Value g.V.Value). e.value) gone_is in
+    let written = sym known.deref_mut-then-same-ne18446744073709551615.ensures.after ∙ known.end-value
+          ∙ ap (λ e. set e same (record { key = known.element-value.value.key; value = known.borrow-replace.new; link = known.element-value.value.link }))
+              (known.deref_mut-then-same-ne18446744073709551615.ensures.before ∙ back)
+          ∙ ap (λ e. set nodes same (record { key = known.element-value.value.key; value = e; link = known.element-value.value.link })) new_value in
+    let follows = follows_itself {V = g.V.Value} cmp order key in
+    let got = lent_sound cmp nodes known.borrow-deref_mut-then-same-ne18446744073709551615.new root it (cmp key) follows same same_is known.element-value.value value
+          old_there written in
+    let looks = looked cmp nodes root it (cmp key) (follows_itself {V = g.V.Value} cmp order key) known.grow-grown.result.same same_is in
+    let old = pairs nodes root in
+    let old_is = sound_pairs cmp nodes root it in
+    let split = split_of cmp (cmp key) follows old (subst (Ascending cmp) (sym old_is) it.ascending) in
+    known.end-self ∙ got.1
+    ∙ sym (inserted_there (cmp key) (key, value) old split (known.element-value.value.key, known.element-value.value.value)
+      (sym looks ∙ ap (mapped item_of) old_there))
+    ∙ ap (inserted (cmp key) (key, value)) (sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-insert-invariant_of-self-2 {𝓁} : needs.impl-RBTree-K-V-insert-invariant_of-self-2-goal {𝓁}
+impl-RBTree-K-V-insert-invariant_of-self-2 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    let same_is : known.grow-grown.result.same ≡ place NIL (cmp key) it.tree =
+      known.grow-grown.ensures.finds it.tree (key, value)
+        (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+        (mid_filled cmp order nodes root it key value mid mid_is room new new_is) it.starts
+        (mid_item cmp order nodes root it key value mid mid_is room new new_is) in
+    let none = known.if-same-ne18446744073709551615.is in
+    let top = known.grow-grown.result.root in
+    let grows = known.grow-grown.ensures.grows it.tree (key, value)
+          (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+          (mid_filled cmp order nodes root it key value mid mid_is room new new_is) (sound_once cmp nodes root it) it.starts
+          (mid_item cmp order nodes root it key value mid mid_is room new new_is)
+          (mid_link cmp order nodes root it key value mid mid_is room new new_is)
+          (mid_alone cmp order nodes root it key value mid mid_is room new new_is) none in
+    let now_is = sym known.deref_mut-2.ensures.after in
+    let after_is = known.deref_mut-2.ensures.before ∙ sym known.deref_mut.ensures.after in
+    let got = grown_sound cmp order nodes root it
+          (record { key = key; value = value; link = record { left = NIL; right = NIL; red = true } })
+          mid known.deref_mut.result.new known.borrow-deref_mut-2.new top
+          (fits cmp order nodes root it key value mid mid_is room new new_is)
+          mid_is (sym same_is ∙ none)
+          (subst (λ e. Grows (cmp key) e (key, value) it.tree (links mid) (links known.deref_mut.result.new) top) new_is grows)
+          known.grow-grown.ensures.items
+          (ap links now_is ∙ known.blacken.ensures.value
+            ∙ ap (λ e. set (links e) top (dyed false (link_at (links e) top))) after_is)
+          (ap items now_is ∙ known.blacken.ensures.items ∙ ap items after_is) in
+    record { sound = got.0 }
+
+pub impl-RBTree-K-V-insert-returns {𝓁} : needs.impl-RBTree-K-V-insert-returns-goal {𝓁}
+impl-RBTree-K-V-insert-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    let same_is : known.grow-grown.result.same ≡ place NIL (cmp key) it.tree =
+      known.grow-grown.ensures.finds it.tree (key, value)
+        (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+        (mid_filled cmp order nodes root it key value mid mid_is room new new_is) it.starts
+        (mid_item cmp order nodes root it key value mid mid_is room new new_is) in
+    let looks = looked cmp nodes root it (cmp key) (follows_itself {V = g.V.Value} cmp order key) known.grow-grown.result.same same_is in
+    let none = known.if-same-ne18446744073709551615.is in
+    let past = outside_map cmp nodes root it (cmp key) (follows_itself {V = g.V.Value} cmp order key) in
+    ap value_of (sym past ∙ ap (get_elem? (items nodes)) (sym none) ∙ at_map item_of nodes known.grow-grown.result.same ∙ looks)
+    ∙ ap (λ e. value_of (found (cmp key) e)) (sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-insert-returns-clause-inserts {𝓁} : needs.impl-RBTree-K-V-insert-returns-clause-inserts-goal {𝓁}
+impl-RBTree-K-V-insert-returns-clause-inserts g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let new_is = known.len-new.ensures.value in
+    let mid = known.deref_mut.result.old in
+    let mid_is = known.deref_mut.ensures.before ∙ known.push.ensures.value in
+    let room : length mid ≤ NIL =
+      let small = known.deref_mut.range-length in let words = known.wide_words.address_space in omega only (small, words) in
+    let new = known.len-new.result in
+    let key = known.args.key in
+    let value = known.args.value in
+    let cmp = g.K-Ord.cmp in
+    let order = g.K-Ord.total in
+    let same_is : known.grow-grown.result.same ≡ place NIL (cmp key) it.tree =
+      known.grow-grown.ensures.finds it.tree (key, value)
+        (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+        (mid_filled cmp order nodes root it key value mid mid_is room new new_is) it.starts
+        (mid_item cmp order nodes root it key value mid mid_is room new new_is) in
+    let none = known.if-same-ne18446744073709551615.is in
+    let top = known.grow-grown.result.root in
+    let grows = known.grow-grown.ensures.grows it.tree (key, value)
+          (mid_linked cmp order nodes root it key value mid mid_is room new new_is)
+          (mid_filled cmp order nodes root it key value mid mid_is room new new_is) (sound_once cmp nodes root it) it.starts
+          (mid_item cmp order nodes root it key value mid mid_is room new new_is)
+          (mid_link cmp order nodes root it key value mid mid_is room new new_is)
+          (mid_alone cmp order nodes root it key value mid mid_is room new new_is) none in
+    let now_is = sym known.deref_mut-2.ensures.after in
+    let after_is = known.deref_mut-2.ensures.before ∙ sym known.deref_mut.ensures.after in
+    let got = grown_sound cmp order nodes root it
+          (record { key = key; value = value; link = record { left = NIL; right = NIL; red = true } })
+          mid known.deref_mut.result.new known.borrow-deref_mut-2.new top
+          (fits cmp order nodes root it key value mid mid_is room new new_is)
+          mid_is (sym same_is ∙ none)
+          (subst (λ e. Grows (cmp key) e (key, value) it.tree (links mid) (links known.deref_mut.result.new) top) new_is grows)
+          known.grow-grown.ensures.items
+          (ap links now_is ∙ known.blacken.ensures.value
+            ∙ ap (λ e. set (links e) top (dyed false (link_at (links e) top))) after_is)
+          (ap items now_is ∙ known.blacken.ensures.items ∙ ap items after_is) in
+    known.end-self ∙ sound_pairs cmp known.borrow-deref_mut-2.new top got.0 ∙ got.1
+    ∙ ap (inserted (cmp key) (key, value)) (sym (sound_pairs cmp nodes root it) ∙ sym known.fields_of-self.is)
+
+-- ---- Closing the gap
+
+pub edit-close-repoint-requires-clause-tree {𝓁} : needs.edit-close-repoint-requires-clause-tree-goal {𝓁}
+edit-close-repoint-requires-clause-tree g known =
+    let it = known.requires in
+    let size = it.size in
+    let high = height_size it.tree in
+    subst (λ e. IsTree e known.args.root) (sym known.deref_mut.ensures.before)
+      (it.tree, it.linked, it.starts, omega only (size, high))
+
+pub edit-close-returns-clause-gives {𝓁} : needs.edit-close-returns-clause-gives-goal {𝓁}
+edit-close-returns-clause-gives g known =
+    let same_items : items known.if-root-last.nodes ≡ items known.args.nodes.old = elim known.if-root-last.branch [
+          | inl way ↦ ap items way.nodes-is
+          | inr way ↦ ap items way.nodes-is ∙ elim way.if-gap-last.branch [
+              | inl far ↦ ap items (far.nodes-is ∙ sym far.deref_mut.ensures.after) ∙ far.repoint.ensures.items
+                  ∙ ap items far.deref_mut.ensures.before
+              | inr near ↦ ap items near.nodes-is
+            ]
+        ] in
+    ap (λ e. get_elem? e known.args.gap) (sym same_items)
+    ∙ at_map item_of known.if-root-last.nodes known.args.gap
+    ∙ ap (mapped item_of) known.swap_remove.ensures.value
+
+pub edit-close-returns-clause-closes {𝓁} : needs.edit-close-returns-clause-closes-goal {𝓁}
+edit-close-returns-clause-closes g known it =
+    let cmp = g.K-Ord.cmp in
+    let old = known.args.nodes.old in
+    let new = known.args.nodes.new in
+    let gap = known.args.gap in
+    let root = known.args.root in
+    let t = it.tree in
+    let mid = known.if-root-last.nodes in
+    let last = known.last.result in
+    let below = it.below in
+    let len_is = known.len.ensures.value in
+    let last_def = known.last.is in
+    let small = known.len.range in
+    let words = known.wide_words.address_space in
+    let real : last ≢ NIL = λ e. absurd (omega only (e, below, len_is, last_def, small, words)) in
+    let within : gap ≤ last = omega only (below, len_is, last_def) in
+    let once : Once t = λ p. elim (same_or_not p gap) [
+        | inl is ↦ let a = ap (λ e. uses e t) is in let b = it.free in omega only (a, b)
+        | inr differs ↦
+          let which : (p < length old) ⊎ (length old ≤ p) = omega in
+          elim which [
+            | inl low ↦ let one = it.full p low differs in omega only one
+            | inr past ↦
+              let long = length_map link_of old in
+              let none = outside (links old) t it.linked p (omega only (past, long)) in omega only none
+          ]
+      ] in
+    let full : (p : ℕ) → p ≤ last → p ≢ gap → uses p t ≡ 1 = λ p low differs. it.full p (omega only (low, below, len_is, last_def)) differs in
+    -- The links and the root, in each of the three cases.
+    let parts : Pointed last gap (links mid) t × (items mid ≡ items old) × (known.if-root-last.root ≡ moved_place last gap (root_of t)) =
+      elim known.if-root-last.branch [
+        | inl way ↦
+          let top : root_of t ≡ last = sym it.starts ∙ way.if-root-last.is in
+          (subst (λ e. Pointed last gap (links e) t) (sym way.nodes-is) (pointed_root last gap real (links old) t it.linked once top),
+            ap items way.nodes-is, way.root-is ∙ sym (last_place last gap) ∙ ap (moved_place last gap) (sym top))
+        | inr way ↦
+          let stays : known.if-root-last.root ≡ moved_place last gap (root_of t) =
+            way.root-is ∙ sym (other_place last gap root way.if-root-last.is) ∙ ap (moved_place last gap) it.starts in
+          elim way.if-gap-last.branch [
+            | inl far ↦
+              let there = has_some (items old) last (let long = length_map item_of old in omega only (long, below, len_is, last_def)) in
+              let used = full last (omega) (λ e. far.if-gap-last.is (sym e)) in
+              let found_at = place_finds cmp g.K-Ord.total (items old) NIL t it.filled it.ascending last {x = there.0} there.1
+                    (omega only used) in
+              let before = far.deref_mut.ensures.before in
+              let points = far.repoint.ensures.points t there.0
+                    (subst (λ e. Linked (links e) t) (sym before) it.linked) (subst (λ e. Filled (items e) t) (sym before) it.filled)
+                    once it.starts (ap (λ e. get_elem? (items e) last) before ∙ there.1) found_at way.if-root-last.is in
+              let mid_is : mid ≡ far.deref_mut.result.new =
+                way.nodes-is ∙ far.nodes-is ∙ sym far.deref_mut.ensures.after in
+              (subst (λ e. Pointed last gap (links e) t) (sym mid_is) points.0,
+                ap items mid_is ∙ far.repoint.ensures.items ∙ ap items before, stays)
+            | inr near ↦
+              let mid_is : mid ≡ old = way.nodes-is ∙ near.nodes-is in
+              let none : uses last t ≡ 0 = ap (λ e. uses e t) (sym near.if-gap-last.is) ∙ it.free in
+              (subst (λ e. Pointed last gap (links e) t) (sym mid_is) (pointed_away last gap real (links old) t it.linked none),
+                ap items mid_is, stays)
+          ]
+      ] in
+    let (pointed, same_items, starts) = parts in
+    let mid_long : length mid ≡ length old =
+      sym (length_map item_of mid) ∙ ap length same_items ∙ length_map item_of old in
+    let sizes = known.swap_remove.ensures.len in
+    let last_is : last ≡ length new = omega only (mid_long, sizes, len_is, last_def) in
+    let links_long = length_map link_of mid in
+    let ends : get_elem? (links mid) NIL ≡ None =
+      get_elem?-eq-none (links mid) (omega only (mid_long, links_long, len_is, small, words)) in
+    let size = it.size in
+    closed cmp mid new gap last known.if-root-last.root t last_is
+      (swaps mid new gap known.swap_remove.result (omega only (below, mid_long)) known.swap_remove.ensures.rest sizes)
+      within real ends pointed (subst (λ e. Filled e t) (sym same_items) it.filled) full it.free
+      (omega only (size, sizes, mid_long)) it.shape it.ascending starts
+
+pub impl-RBTree-K-V-remove_entry-cut-gone-requires {𝓁} : needs.impl-RBTree-K-V-remove_entry-cut-gone-requires-goal {𝓁}
+impl-RBTree-K-V-remove_entry-cut-gone-requires g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    subst (λ e. IsTree e root) (sym known.deref_mut.ensures.before) (sound_tree g.K-Ord.cmp nodes root it)
+
+pub impl-RBTree-K-V-remove_entry-invariant_of-self {𝓁} : needs.impl-RBTree-K-V-remove_entry-invariant_of-self-goal {𝓁}
+impl-RBTree-K-V-remove_entry-invariant_of-self g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree))
+            (sym mid_is) (known.cut-gone.ensures.leaves it.tree on_t in_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut-gone.ensures.finds it.tree on_t in_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut-gone.ensures.items ∙ ap items before in
+    let got = key_absent g.K-Ord.cmp nodes mid root it known.cut-gone.result.part.root known.cut-gone.result.part.short same_items gone query follows left gone_is
+          known.if-found-eq18446744073709551615.is in
+    record { sound = got.0 }
+
+pub impl-RBTree-K-V-remove_entry-close-root-requires {𝓁} : needs.impl-RBTree-K-V-remove_entry-close-root-requires-goal {𝓁}
+impl-RBTree-K-V-remove_entry-close-root-requires g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree))
+            (sym mid_is) (known.cut-gone.ensures.leaves it.tree on_t in_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut-gone.ensures.finds it.tree on_t in_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut-gone.ensures.items ∙ ap items before in
+    let got = key_gone g.K-Ord.cmp nodes mid root it known.cut-gone.result.part.root known.cut-gone.result.part.short same_items gone query follows left gone_is
+          known.if-found-eq18446744073709551615.is in
+    got.0
+
+pub impl-RBTree-K-V-remove_entry-invariant_of-self-2 {𝓁} : needs.impl-RBTree-K-V-remove_entry-invariant_of-self-2-goal {𝓁}
+impl-RBTree-K-V-remove_entry-invariant_of-self-2 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree))
+            (sym mid_is) (known.cut-gone.ensures.leaves it.tree on_t in_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut-gone.ensures.finds it.tree on_t in_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut-gone.ensures.items ∙ ap items before in
+    let got = key_gone g.K-Ord.cmp nodes mid root it known.cut-gone.result.part.root known.cut-gone.result.part.short same_items gone query follows left gone_is
+          known.if-found-eq18446744073709551615.is in
+    let closes = known.close-root.ensures.closes got.0 in
+    record { sound = closes.0 }
+
+pub impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615 {𝓁} : needs.impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615-goal {𝓁}
+impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree))
+            (sym mid_is) (known.cut-gone.ensures.leaves it.tree on_t in_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut-gone.ensures.finds it.tree on_t in_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut-gone.ensures.items ∙ ap items before in
+    sym (outside_items nodes (no_nil (links nodes) it.tree it.linked))
+      ∙ ap (get_elem? (items nodes)) (sym known.if-found-eq18446744073709551615.is) ∙ at_map item_of nodes gone ∙ looked g.K-Ord.cmp nodes root it query follows gone gone_is
+      ∙ ap (found query) (sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615-clause-removes {𝓁} : needs.impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615-clause-removes-goal {𝓁}
+impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615-clause-removes g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree))
+            (sym mid_is) (known.cut-gone.ensures.leaves it.tree on_t in_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut-gone.ensures.finds it.tree on_t in_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut-gone.ensures.items ∙ ap items before in
+    let got = key_absent g.K-Ord.cmp nodes mid root it known.cut-gone.result.part.root known.cut-gone.result.part.short same_items gone query follows left gone_is
+          known.if-found-eq18446744073709551615.is in
+    known.end-self ∙ sound_pairs g.K-Ord.cmp mid known.cut-gone.result.part.root got.0 ∙ got.1
+      ∙ ap (removed query) (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-remove_entry-returns {𝓁} : needs.impl-RBTree-K-V-remove_entry-returns-goal {𝓁}
+impl-RBTree-K-V-remove_entry-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree))
+            (sym mid_is) (known.cut-gone.ensures.leaves it.tree on_t in_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut-gone.ensures.finds it.tree on_t in_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut-gone.ensures.items ∙ ap items before in
+    sym known.close-root.ensures.gives ∙ ap (λ e. get_elem? e gone) same_items ∙ at_map item_of nodes gone ∙ looked g.K-Ord.cmp nodes root it query follows gone gone_is
+      ∙ ap (found query) (sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-remove_entry-returns-clause-removes {𝓁} : needs.impl-RBTree-K-V-remove_entry-returns-clause-removes-goal {𝓁}
+impl-RBTree-K-V-remove_entry-returns-clause-removes g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let query = against g.Q-Ord.cmp g.K-Borrow.borrowed known.args.key in
+    let follows = follows_key {V = g.V.Value} g.K-Ord.cmp g.Q-Ord.cmp g.K-Borrow.borrowed g.Q-Ord.total g.K-OrdKey.keeps_cmp
+          known.args.key in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut-gone.result.part.root, known.cut-gone.result.part.short) (cut NIL query it.tree))
+            (sym mid_is) (known.cut-gone.ensures.leaves it.tree on_t in_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut-gone.ensures.finds it.tree on_t in_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut-gone.ensures.items ∙ ap items before in
+    let got = key_gone g.K-Ord.cmp nodes mid root it known.cut-gone.result.part.root known.cut-gone.result.part.short same_items gone query follows left gone_is
+          known.if-found-eq18446744073709551615.is in
+    let closes = known.close-root.ensures.closes got.0 in
+    known.end-self ∙ sound_pairs g.K-Ord.cmp known.borrow-close.new known.close-root.result.0 closes.0 ∙ closes.1 ∙ got.1
+      ∙ ap (removed query) (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is)
+
+pub impl-RBTree-K-V-pop_first-cut_end-gone-requires {𝓁} : needs.impl-RBTree-K-V-pop_first-cut_end-gone-requires-goal {𝓁}
+impl-RBTree-K-V-pop_first-cut_end-gone-requires g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    subst (λ e. IsTree e root) (sym known.deref_mut.ensures.before) (sound_tree g.K-Ord.cmp nodes root it)
+
+pub impl-RBTree-K-V-pop_first-invariant_of-self {𝓁} : needs.impl-RBTree-K-V-pop_first-invariant_of-self-goal {𝓁}
+impl-RBTree-K-V-pop_first-invariant_of-self g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_first_flat it.tree))
+          (without_first_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_absent g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone false left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    record { sound = got.0 }
+
+pub impl-RBTree-K-V-pop_first-close-root-requires {𝓁} : needs.impl-RBTree-K-V-pop_first-close-root-requires-goal {𝓁}
+impl-RBTree-K-V-pop_first-close-root-requires g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_first_flat it.tree))
+          (without_first_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_gone g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone false left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    got.0
+
+pub impl-RBTree-K-V-pop_first-invariant_of-self-2 {𝓁} : needs.impl-RBTree-K-V-pop_first-invariant_of-self-2-goal {𝓁}
+impl-RBTree-K-V-pop_first-invariant_of-self-2 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_first_flat it.tree))
+          (without_first_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_gone g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone false left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    let closes = known.close-root.ensures.closes got.0 in
+    record { sound = closes.0 }
+
+pub impl-RBTree-K-V-pop_first-returns-then-found-eq18446744073709551615 {𝓁} : needs.impl-RBTree-K-V-pop_first-returns-then-found-eq18446744073709551615-goal {𝓁}
+impl-RBTree-K-V-pop_first-returns-then-found-eq18446744073709551615 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_first_flat it.tree))
+          (without_first_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_absent g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone false left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    (sym (outside_items nodes (no_nil (links nodes) it.tree it.linked))
+      ∙ ap (get_elem? (items nodes)) (sym known.if-found-eq18446744073709551615.is) ∙ sym (end_pair g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone false left gone_is)
+      ∙ ap first (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is),
+      known.end-self ∙ sound_pairs g.K-Ord.cmp mid known.cut_end-gone.result.part.root got.0 ∙ got.1 ∙ without_first_flat it.tree
+      ∙ ap without_first (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is))
+
+pub impl-RBTree-K-V-pop_first-returns {𝓁} : needs.impl-RBTree-K-V-pop_first-returns-goal {𝓁}
+impl-RBTree-K-V-pop_first-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_first_flat it.tree))
+          (without_first_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end false it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_gone g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone false left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    let closes = known.close-root.ensures.closes got.0 in
+    (sym known.close-root.ensures.gives ∙ ap (λ e. get_elem? e gone) same_items ∙ sym (end_pair g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone false left gone_is)
+      ∙ ap first (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is),
+      known.end-self ∙ sound_pairs g.K-Ord.cmp known.borrow-close.new known.close-root.result.0 closes.0 ∙ closes.1 ∙ got.1 ∙ without_first_flat it.tree
+      ∙ ap without_first (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is))
+
+pub impl-RBTree-K-V-pop_last-cut_end-gone-requires {𝓁} : needs.impl-RBTree-K-V-pop_last-cut_end-gone-requires-goal {𝓁}
+impl-RBTree-K-V-pop_last-cut_end-gone-requires g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    subst (λ e. IsTree e root) (sym known.deref_mut.ensures.before) (sound_tree g.K-Ord.cmp nodes root it)
+
+pub impl-RBTree-K-V-pop_last-invariant_of-self {𝓁} : needs.impl-RBTree-K-V-pop_last-invariant_of-self-goal {𝓁}
+impl-RBTree-K-V-pop_last-invariant_of-self g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_last_flat it.tree))
+          (without_last_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_absent g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone true left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    record { sound = got.0 }
+
+pub impl-RBTree-K-V-pop_last-close-root-requires {𝓁} : needs.impl-RBTree-K-V-pop_last-close-root-requires-goal {𝓁}
+impl-RBTree-K-V-pop_last-close-root-requires g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_last_flat it.tree))
+          (without_last_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_gone g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone true left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    got.0
+
+pub impl-RBTree-K-V-pop_last-invariant_of-self-2 {𝓁} : needs.impl-RBTree-K-V-pop_last-invariant_of-self-2-goal {𝓁}
+impl-RBTree-K-V-pop_last-invariant_of-self-2 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_last_flat it.tree))
+          (without_last_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_gone g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone true left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    let closes = known.close-root.ensures.closes got.0 in
+    record { sound = closes.0 }
+
+pub impl-RBTree-K-V-pop_last-returns-then-found-eq18446744073709551615 {𝓁} : needs.impl-RBTree-K-V-pop_last-returns-then-found-eq18446744073709551615-goal {𝓁}
+impl-RBTree-K-V-pop_last-returns-then-found-eq18446744073709551615 g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_last_flat it.tree))
+          (without_last_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_absent g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone true left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    (sym (outside_items nodes (no_nil (links nodes) it.tree it.linked))
+      ∙ ap (get_elem? (items nodes)) (sym known.if-found-eq18446744073709551615.is) ∙ sym (end_pair g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone true left gone_is)
+      ∙ ap last (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is),
+      known.end-self ∙ sound_pairs g.K-Ord.cmp mid known.cut_end-gone.result.part.root got.0 ∙ got.1 ∙ without_last_flat it.tree
+      ∙ ap without_last (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is))
+
+pub impl-RBTree-K-V-pop_last-returns {𝓁} : needs.impl-RBTree-K-V-pop_last-returns-goal {𝓁}
+impl-RBTree-K-V-pop_last-returns g known =
+    let nodes = known.fields_of-self.nodes in
+    let root = known.fields_of-self.root in
+    let it = known.invariant_of-self.sound in
+    let ascends = subst (Ascending g.K-Ord.cmp) (sym (without_last_flat it.tree))
+          (without_last_ascending g.K-Ord.cmp (flat it.tree) it.ascending) in
+    let mid = known.borrow-deref_mut.new in
+    let before = known.deref_mut.ensures.before in
+    let mid_is = sym known.deref_mut.ensures.after in
+    let on_t = subst (λ e. Linked (links e) it.tree) (sym before) it.linked in
+    let in_t = subst (λ e. Filled (items e) it.tree) (sym before) it.filled in
+    let once = sound_once g.K-Ord.cmp nodes root it in
+    let gone = known.cut_end-gone.result.found in
+    let left = subst (λ e. Leaves it.tree (links e) (links mid, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree)) before
+          (subst (λ e. Leaves it.tree (links known.deref_mut.result.old) (links e, known.cut_end-gone.result.part.root, known.cut_end-gone.result.part.short) (without_end true it.tree))
+            (sym mid_is) (known.cut_end-gone.ensures.leaves it.tree on_t once it.shape.calm it.starts)) in
+    let gone_is = known.cut_end-gone.ensures.finds it.tree on_t it.starts in
+    let same_items = ap items mid_is ∙ known.cut_end-gone.ensures.items ∙ ap items before in
+    let got = end_gone g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone true left gone_is ascends
+          known.if-found-eq18446744073709551615.is in
+    let closes = known.close-root.ensures.closes got.0 in
+    (sym known.close-root.ensures.gives ∙ ap (λ e. get_elem? e gone) same_items ∙ sym (end_pair g.K-Ord.cmp nodes mid root it known.cut_end-gone.result.part.root known.cut_end-gone.result.part.short same_items gone true left gone_is)
+      ∙ ap last (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is),
+      known.end-self ∙ sound_pairs g.K-Ord.cmp known.borrow-close.new known.close-root.result.0 closes.0 ∙ closes.1 ∙ got.1 ∙ without_last_flat it.tree
+      ∙ ap without_last (sym (sound_pairs g.K-Ord.cmp nodes root it) ∙ sym known.fields_of-self.is))

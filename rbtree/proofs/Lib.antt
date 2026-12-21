@@ -1,0 +1,156 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Balance
+pub mod Changing
+pub mod Closing
+pub mod Dressing
+pub mod Edits
+pub mod Fixing
+pub mod Flat
+pub mod Growing
+pub mod Iterating
+pub mod Leaning
+pub mod Lists
+pub mod Mending
+pub mod Methods
+pub mod Moving
+pub mod Nodes
+pub mod Passing
+pub mod Places
+pub mod Reading
+pub mod Seeking
+pub mod Shapes
+pub mod Shrinking
+pub mod Walking
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.rbtree.crate.proofs.Nodes use
+    nodes-link-returns,
+    nodes-put-returns-clause-items,
+    nodes-put-returns-clause-links
+pub from Rattle.rbtree.crate.proofs.Edits use
+    edit-cut-cut-below-requires,
+    edit-cut-cut-below-smaller,
+    edit-cut-returns-clause-finds,
+    edit-cut-returns-clause-leaves,
+    edit-cut-returns-in-Equal-clause-finds,
+    edit-cut-returns-in-Equal-clause-leaves,
+    edit-cut-returns-in-None-clause-finds,
+    edit-cut-returns-in-None-clause-leaves,
+    edit-cut_end-cut_end-below-requires,
+    edit-cut_end-cut_end-below-smaller,
+    edit-cut_end-returns-clause-finds,
+    edit-cut_end-returns-clause-leaves,
+    edit-cut_end-returns-else-get-clause-finds,
+    edit-cut_end-returns-else-get-clause-leaves,
+    edit-cut_end-returns-then-near-eq18446744073709551615-clause-finds,
+    edit-cut_end-returns-then-near-eq18446744073709551615-clause-leaves,
+    edit-find-loop-nodes-init,
+    edit-find-loop-nodes-preserved,
+    edit-find-returns-clause-finds,
+    edit-find-returns-in-Equal-clause-finds,
+    edit-grow-grow-below-requires-clause-tree,
+    edit-grow-grow-below-smaller,
+    edit-grow-returns-clause-finds,
+    edit-grow-returns-clause-grows,
+    edit-grow-returns-else-get-clause-finds,
+    edit-grow-returns-else-get-clause-grows,
+    edit-grow-returns-in-Equal-clause-finds,
+    edit-grow-returns-then-same-ne18446744073709551615-clause-finds,
+    edit-repoint-repoint-requires-clause-tree,
+    edit-repoint-repoint-smaller,
+    edit-repoint-returns-clause-points,
+    edit-repoint-returns-else-get-clause-points,
+    edit-unhook-cut_end-next-requires,
+    edit-unhook-returns-clause-leaves,
+    edit-unhook-returns-else-get-clause-leaves,
+    edit-unhook-returns-then-left-eq18446744073709551615-clause-leaves,
+    edit-unhook-returns-then-right-eq18446744073709551615-clause-leaves
+pub from Rattle.rbtree.crate.proofs.Methods use
+    edit-close-repoint-requires-clause-tree,
+    edit-close-returns-clause-closes,
+    edit-close-returns-clause-gives,
+    impl-RBTree-K-V-comparisons-find-steps-requires,
+    impl-RBTree-K-V-comparisons-returns,
+    impl-RBTree-K-V-contains_key-find-at-requires,
+    impl-RBTree-K-V-contains_key-returns,
+    impl-RBTree-K-V-get-find-at-requires,
+    impl-RBTree-K-V-get-returns,
+    impl-RBTree-K-V-get_key_value-find-at-requires,
+    impl-RBTree-K-V-get_key_value-returns,
+    impl-RBTree-K-V-get_mut-find-at-requires,
+    impl-RBTree-K-V-get_mut-invariant_of-self,
+    impl-RBTree-K-V-get_mut-returns,
+    impl-RBTree-K-V-insert-grow-grown-requires-clause-tree,
+    impl-RBTree-K-V-insert-in_bounds-value,
+    impl-RBTree-K-V-insert-invariant_of-self,
+    impl-RBTree-K-V-insert-invariant_of-self-2,
+    impl-RBTree-K-V-insert-returns,
+    impl-RBTree-K-V-insert-returns-clause-inserts,
+    impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615,
+    impl-RBTree-K-V-insert-returns-then-same-ne18446744073709551615-clause-inserts,
+    impl-RBTree-K-V-is_empty-returns,
+    impl-RBTree-K-V-len-returns,
+    impl-RBTree-K-V-len-returns-clause-ascending,
+    impl-RBTree-K-V-pop_first-close-root-requires,
+    impl-RBTree-K-V-pop_first-cut_end-gone-requires,
+    impl-RBTree-K-V-pop_first-invariant_of-self,
+    impl-RBTree-K-V-pop_first-invariant_of-self-2,
+    impl-RBTree-K-V-pop_first-returns,
+    impl-RBTree-K-V-pop_first-returns-then-found-eq18446744073709551615,
+    impl-RBTree-K-V-pop_last-close-root-requires,
+    impl-RBTree-K-V-pop_last-cut_end-gone-requires,
+    impl-RBTree-K-V-pop_last-invariant_of-self,
+    impl-RBTree-K-V-pop_last-invariant_of-self-2,
+    impl-RBTree-K-V-pop_last-returns,
+    impl-RBTree-K-V-pop_last-returns-then-found-eq18446744073709551615,
+    impl-RBTree-K-V-remove_entry-close-root-requires,
+    impl-RBTree-K-V-remove_entry-cut-gone-requires,
+    impl-RBTree-K-V-remove_entry-invariant_of-self,
+    impl-RBTree-K-V-remove_entry-invariant_of-self-2,
+    impl-RBTree-K-V-remove_entry-returns,
+    impl-RBTree-K-V-remove_entry-returns-clause-removes,
+    impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615,
+    impl-RBTree-K-V-remove_entry-returns-then-found-eq18446744073709551615-clause-removes
+pub from Rattle.rbtree.crate.proofs.Iterating use
+    impl-RBTree-K-V-first_key_value-end_of-requires,
+    impl-RBTree-K-V-first_key_value-returns,
+    impl-RBTree-K-V-last_key_value-end_of-requires,
+    impl-RBTree-K-V-last_key_value-returns,
+    iter-impl-DoubleEndedIterator-for-IntoIter-K-V-next_back-returns,
+    iter-impl-DoubleEndedIterator-for-Keys-a-K-V-next_back-returns,
+    iter-impl-DoubleEndedIterator-for-Range-a-K-V-next_back-in_bounds-nodes,
+    iter-impl-DoubleEndedIterator-for-Values-a-K-V-next_back-returns,
+    iter-impl-Iterator-for-Range-a-K-V-next-in_bounds-nodes,
+    iter-impl-RBTree-K-V-iter-both_ends-front-requires,
+    iter-impl-RBTree-K-V-iter-invariant_of-result-2,
+    walk-both_ends-returns,
+    walk-dive-loop-nodes-preserved,
+    walk-dive-loop-nodes-settled,
+    walk-dive-loop-nodes-smaller,
+    walk-dive-returns-clause-ahead,
+    walk-end_of-loop-nodes-preserved,
+    walk-end_of-loop-nodes-settled,
+    walk-end_of-loop-nodes-smaller,
+    walk-end_of-returns,
+    walk-seek-loop-nodes-init,
+    walk-seek-loop-nodes-preserved,
+    walk-seek-loop-nodes-settled,
+    walk-seek-loop-nodes-smaller,
+    walk-seek-returns-clause-ahead,
+    walk-seek_both-in_bounds-nodes,
+    walk-seek_both-returns-clause-gives,
+    walk-seek_both-returns-clause-walks,
+    walk-seek_both-returns-then-reaches-clause-gives,
+    walk-seek_both-returns-then-reaches-clause-walks,
+    walk-seek_both-seek-front-requires,
+    walk-seek_both-seek-requires,
+    walk-step-dive-requires-clause-at,
+    walk-step-dive-requires-clause-path,
+    walk-step-in_bounds-nodes,
+    walk-step-returns-clause-gives,
+    walk-turn-returns

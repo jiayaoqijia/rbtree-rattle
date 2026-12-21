@@ -1,0 +1,221 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Trees in a vector of nodes, whose links are places in it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.rbtree.specs.Trees use Tree, grown, height, leaf, max, node
+from Rattle.rbtree.types use NIL, nodes-Link, nodes-Node
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length, set
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Logic use ◌≢◌
+from std.List use [], List, map, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+mod _ {K V : Type 0} where
+  abbrev pub link_of : nodes-Node K V → nodes-Link
+  link_of it = it.link
+
+  abbrev pub item_of : nodes-Node K V → K × V
+  item_of it = (it.key, it.value)
+
+  abbrev pub links : List (nodes-Node K V) → List nodes-Link
+  links nodes = map link_of nodes
+
+  abbrev pub items : List (nodes-Node K V) → List (K × V)
+  items nodes = map item_of nodes
+
+-- ---- Reading and writing links. What isn't there reads as a black leaf.
+
+abbrev pub nowhere : nodes-Link
+nowhere = record { left = NIL; right = NIL; red = false }
+
+abbrev pub link_at : List nodes-Link → ℕ → nodes-Link
+link_at links at = get_or links at nowhere
+
+abbrev pub arm : (side red : Bool) → (near far : ℕ) → nodes-Link
+arm false red near far = record { left = near; right = far; red = red }
+arm true red near far = record { left = far; right = near; red = red }
+
+abbrev pub near_of : Bool → nodes-Link → ℕ
+near_of false link = link.left
+near_of true link = link.right
+
+abbrev pub far_of : Bool → nodes-Link → ℕ
+far_of false link = link.right
+far_of true link = link.left
+
+abbrev pub dyed : Bool → nodes-Link → nodes-Link
+dyed red link = record { left = link.left; right = link.right; red = red }
+
+-- How far down the links go from a place, if that is no further than `fuel`.
+abbrev pub depth_from : (fuel : ℕ) → List nodes-Link → (at : ℕ) → ℕ
+depth_from zero _ _ = 0
+depth_from (suc fuel) links at = elim (get_elem? links at) [
+  | none ↦ 0
+  | some it ↦ suc (max (depth_from fuel links it.left) (depth_from fuel links it.right))
+]
+
+-- ---- The tree that the links from a place make
+
+abbrev pub root_of : {A : Type 0} → Tree A → ℕ
+root_of leaf = NIL
+root_of (node at _ _ _ _) = at
+
+-- Each node of the tree is where the tree says, with links to its children.
+abbrev pub Linked : {A : Type 0} → List nodes-Link → Tree A → Type 0
+Linked links leaf = get_elem? links NIL ≡ none
+Linked links (node at red _ left right) =
+    (get_elem? links at ≡ some (record { left = root_of left; right = root_of right; red = red }))
+    × Linked links left × Linked links right
+
+abbrev pub Filled : {A : Type 0} → List A → Tree A → Type 0
+Filled _ leaf = Unit
+Filled items (node at _ x left right) = (get_elem? items at ≡ some x) × Filled items left × Filled items right
+
+abbrev pub same : ℕ → ℕ → ℕ
+same x y = cond (eqb x y) 1 0
+
+-- How many nodes of the tree have this place.
+abbrev pub uses : {A : Type 0} → ℕ → Tree A → ℕ
+uses _ leaf = 0
+uses place (node at _ _ left right) = same place at + (uses place left + uses place right)
+
+abbrev pub Once : {A : Type 0} → Tree A → Type 0
+Once tree = (place : ℕ) → uses place tree ≤ 1
+
+mod _ {K V : Type 0} where
+  -- What a contract sees, from the links. A tree is no higher than there are nodes.
+  abbrev pub pairs_from : (fuel : ℕ) → List (nodes-Node K V) → (at : ℕ) → List (K × V)
+  pairs_from zero _ _ = []
+  pairs_from (suc fuel) nodes at = elim (get_elem? nodes at) [
+    | none ↦ []
+    | some it ↦ pairs_from fuel nodes it.link.left ++ (it.key, it.value) ∷ pairs_from fuel nodes it.link.right
+  ]
+
+  abbrev pub pairs : List (nodes-Node K V) → (root : ℕ) → List (K × V)
+  pairs nodes root = pairs_from (length nodes) nodes root
+
+  -- What makes a loop or a recursion end.
+  abbrev pub depth : List (nodes-Node K V) → (at : ℕ) → ℕ
+  depth nodes at = let all = links nodes in depth_from (length all) all at
+
+-- ---- What the code does to links, as functions on them
+
+abbrev pub red_at : List nodes-Link → ℕ → Bool
+red_at links at = (link_at links at).red
+
+-- After an insertion below `at` on this side. The second part is the new root.
+abbrev pub fix : (side : Bool) → List nodes-Link → (at : ℕ) → List nodes-Link × ℕ
+fix side links at =
+    let top = link_at links at in
+    let b = near_of side top in
+    let other = far_of side top in
+    let below = link_at links b in
+    let c = far_of side below in
+    let inner = link_at links c in
+    cond (top.red || not below.red) (links, at)
+      (cond (not (inner.red || red_at links (near_of side below))) (links, at)
+        (cond (red_at links other)
+          (set (set (set links b (dyed false below)) other (dyed false (link_at links other))) at (dyed true top), at)
+          (cond inner.red
+            (set (set (set links b (arm side true (near_of side below) (near_of side inner))) at
+              (arm side true (far_of side inner) other)) c (arm side false b at), c)
+            (set (set links at (arm side true c other)) b (arm side false (near_of side below) at), b))))
+
+-- After a removal below `at` on this side. The last part says whether the whole tree is short.
+abbrev pub lean_black : (side : Bool) → List nodes-Link → (at : ℕ) → List nodes-Link × ℕ × Bool
+lean_black side links at =
+    let top = link_at links at in
+    let short = near_of side top in
+    let b = far_of side top in
+    let other = link_at links b in
+    let c = near_of side other in
+    let outer = far_of side other in
+    let inner = link_at links c in
+    cond (red_at links outer)
+      (set (set (set links at (arm side false short c)) outer (dyed false (link_at links outer))) b
+        (arm side top.red at outer), b, false)
+      (cond inner.red
+        (set (set (set links at (arm side false short (near_of side inner))) b (arm side false (far_of side inner) outer)) c
+          (arm side top.red at b), c, false)
+        (cond (eqb b NIL) (links, at, false)
+          (set (set links b (dyed true other)) at (dyed false top), at, not top.red)))
+
+abbrev pub lean : (side : Bool) → List nodes-Link → (at : ℕ) → List nodes-Link × ℕ × Bool
+lean side links at =
+    let top = link_at links at in
+    let b = far_of side top in
+    let other = link_at links b in
+    cond other.red
+      (let below = lean_black side (set links at (arm side true (near_of side top) (near_of side other))) at in
+        (set below.0 b (arm side false below.1 (far_of side other)), b, below.2))
+      (lean_black side links at)
+
+-- `red` and `child` were a node's colour and its only child.
+abbrev pub splice : List nodes-Link → (red : Bool) → (child : ℕ) → List nodes-Link × ℕ × Bool
+splice links red child =
+    cond red (links, child, false)
+      (cond (red_at links child) (set links child (dyed false (link_at links child)), child, false) (links, child, true))
+
+-- `top` goes to `at`, with a new near child.
+abbrev pub join : (side : Bool) → List nodes-Link → (at : ℕ) → (red : Bool) → (near : ℕ) → (short : Bool) → (far : ℕ)
+    → List nodes-Link × ℕ × Bool
+join side links at red near short far =
+    cond short (lean side (set links at (arm side red near far)) at) (set links at (arm side red near far), at, false)
+
+-- ---- The last node moves into the gap that a removal leaves
+
+abbrev pub moved_place : (last gap p : ℕ) → ℕ
+moved_place last gap p = cond (eqb p last) gap p
+
+abbrev pub moved : {A : Type 0} → (last gap : ℕ) → Tree A → Tree A
+moved _ _ leaf = leaf
+moved last gap (node at red x left right) = node (moved_place last gap at) red x (moved last gap left) (moved last gap right)
+
+-- The nodes are where they were, but the link to the last one is already a link to the gap.
+abbrev pub Pointed : {A : Type 0} → (last gap : ℕ) → List nodes-Link → Tree A → Type 0
+Pointed _ _ links leaf = get_elem? links NIL ≡ none
+Pointed last gap links (node at red _ left right) =
+    (get_elem? links at
+      ≡ some (record {
+        left = moved_place last gap (root_of left);
+        right = moved_place last gap (root_of right);
+        red = red;
+      }))
+    × Pointed last gap links left × Pointed last gap links right
+
+-- ---- What a change of the links does to the trees that they make
+
+mod _ {A : Type 0} where
+  -- What isn't in the tree has the links that it had.
+  abbrev pub Kept : (t : Tree A) (old new : List nodes-Link) → Type 0
+  Kept t old new = (p : ℕ) → uses p t ≡ 0 → get_elem? new p ≡ get_elem? old p
+
+  -- From the links `old` of a tree to the links `new` of another one, whose root is at `root`.
+  pub record Becomes (from_tree : Tree A) (old new : List nodes-Link) (root : ℕ) (to_tree : Tree A) : Type 0 where
+    pub linked : Linked new to_tree
+    pub starts : root ≡ root_of to_tree
+    pub kept : Kept from_tree old new
+
+  -- The same, for a part that may be short.
+  pub record Leaves (from_tree : Tree A) (old : List nodes-Link) (got : List nodes-Link × ℕ × Bool) (want : Tree A × Bool) :
+      Type 0 where
+    pub becomes : Becomes from_tree old got.0 got.1 want.0
+    pub shortens : got.2 ≡ want.1
+
+mod _ {K V : Type 0} where
+  -- Some tree starts at this place, so a walk down from it ends.
+  abbrev pub IsTree : List (nodes-Node K V) → (at : ℕ) → Type 0
+  IsTree nodes at =
+      (tree : Tree (K × V)) × Linked (links nodes) tree × (at ≡ root_of tree) × (height tree ≤ length nodes)
+
+  -- What `insert` does below a node. The new one is at `new`, and has no children.
+  pub record Grows (query : K → Ordering) (new : ℕ) (pair : K × V) (t : Tree (K × V)) (old now : List nodes-Link)
+      (root : ℕ) : Type 0 where
+    pub starts : root ≡ root_of (grown query new pair t)
+    pub linked : Linked now (grown query new pair t)
+    pub kept : (p : ℕ) → p ≢ new → uses p t ≡ 0 → get_elem? now p ≡ get_elem? old p

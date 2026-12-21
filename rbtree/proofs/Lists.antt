@@ -1,0 +1,326 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A sorted list, cut in two: what each function does to the two parts.
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use
+    [], Bool, List, None, Option, Some, cond, false, length, refl, true, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌≢◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering, is_eq
+from std.Path use ap, sym, ◌∙◌
+from Rattle.rbtree.specs.Trees use far, place
+
+from Rattle.rbtree.specs use
+    Ascending, Each, changed, found, first, inserted, last_or, pick, removed, without_first, without_last
+
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_ordering, flipped
+
+mod _ {A : Type 0} where
+  pub each_append : {P : A → Type 0} (xs ys : List A) → Each P xs → Each P ys → Each P (xs ++ ys)
+  each_append [] _ _ two = two
+  each_append (_ ∷ xs) ys one two = (one.0, each_append xs ys one.1 two)
+
+  pub each_parts : {P : A → Type 0} (xs ys : List A) → Each P (xs ++ ys) → Each P xs × Each P ys
+  each_parts [] _ it = (tt, it)
+  each_parts (_ ∷ xs) ys it = let (one, two) = each_parts xs ys it.1 in ((it.0, one), two)
+
+  pub each_map : {P Q : A → Type 0} (xs : List A) → ((x : A) → P x → Q x) → Each P xs → Each Q xs
+  each_map [] _ _ = tt
+  each_map (x ∷ xs) f it = (f x it.0, each_map xs f it.1)
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) where
+  pub ascending_parts : (xs ys : List (K × V)) → Ascending cmp (xs ++ ys) → Ascending cmp xs × Ascending cmp ys
+  ascending_parts [] _ it = (tt, it)
+  ascending_parts (_ ∷ xs) ys it =
+      let (one, two) = ascending_parts xs ys it.1 in ((((each_parts xs ys it.0).0), one), two)
+
+-- The keys before the one that is sought come first, then it, if it is there, then those after it.
+mod _ {K V : Type 0} (query : K → Ordering) where
+  abbrev pub Before : List (K × V) → Type 0
+  Before = Each λ pair. query pair.0 ≡ Greater
+
+  abbrev pub After : List (K × V) → Type 0
+  After = Each λ pair. query pair.0 ≡ Less
+
+  abbrev pub Split : List (K × V) → Type 0
+  Split [] = Unit
+  Split (pair ∷ rest) = (query pair.0 ≢ Greater → After rest) × Split rest
+
+  pub split_parts : (xs ys : List (K × V)) → Split (xs ++ ys) → Split xs × Split ys
+  split_parts [] _ it = (tt, it)
+  split_parts (_ ∷ xs) ys it =
+      let (one, two) = split_parts xs ys it.1 in
+      ((λ here. (each_parts xs ys (it.0 here)).0, one), two)
+
+  -- What is before a key that isn't after the sought one is before the sought one.
+  pub split_before : (xs : List (K × V)) (pair : K × V) (ys : List (K × V)) → Split (xs ++ pair ∷ ys)
+      → query pair.0 ≢ Less → Before xs
+  split_before [] _ _ _ _ = tt
+  split_before (x ∷ xs) pair ys it not_less =
+      (by_place (query x.0) refl, split_before xs pair ys it.1 not_less)
+    where
+      by_place : (place : Ordering) → query x.0 ≡ place → query x.0 ≡ Greater
+      by_place Greater is = is
+      by_place Less is =
+          let far = each_parts xs (pair ∷ ys) (it.0 λ no. grind only (is, no)) in absurd (not_less far.1.0)
+      by_place Equal is =
+          let far = each_parts xs (pair ∷ ys) (it.0 λ no. grind only (is, no)) in absurd (not_less far.1.0)
+
+  pub split_after : (xs : List (K × V)) (pair : K × V) (ys : List (K × V)) → Split (xs ++ pair ∷ ys)
+      → query pair.0 ≢ Greater → After ys
+  split_after xs pair ys it here = (split_parts xs (pair ∷ ys) it).1.0 here
+
+  -- ---- `found`
+
+  pub found_before : (xs ys : List (K × V)) → Before xs → found query (xs ++ ys) ≡ found query ys
+  found_before [] _ _ = refl
+  found_before (x ∷ xs) ys it =
+      ap (λ e. cond (is_eq e) (Some x) (found query (xs ++ ys))) it.0 ∙ found_before xs ys it.1
+
+  pub found_none : (ys : List (K × V)) → After ys → found query ys ≡ None
+  found_none [] _ = refl
+  found_none (y ∷ ys) it = ap (λ e. cond (is_eq e) (Some y) (found query ys)) it.0 ∙ found_none ys it.1
+
+  pub found_after : (xs ys : List (K × V)) → After ys → found query (xs ++ ys) ≡ found query xs
+  found_after [] ys it = found_none ys it
+  found_after (x ∷ xs) ys it = ap (cond (is_eq (query x.0)) (Some x)) (found_after xs ys it)
+
+  -- ---- `inserted`
+
+  mod _ (new : K × V) where
+    pub inserted_before : (xs ys : List (K × V)) → Before xs → inserted query new (xs ++ ys) ≡ xs ++ inserted query new ys
+    inserted_before [] _ _ = refl
+    inserted_before (x ∷ xs) ys it =
+        ap (λ e. pick e (new ∷ x ∷ (xs ++ ys)) ((x.0, new.1) ∷ (xs ++ ys)) (x ∷ inserted query new (xs ++ ys))) it.0
+        ∙ ap (λ e. x ∷ e) (inserted_before xs ys it.1)
+
+    pub inserted_after : (xs : List (K × V)) (y : K × V) (ys : List (K × V)) → query y.0 ≡ Less
+        → inserted query new (xs ++ y ∷ ys) ≡ inserted query new xs ++ y ∷ ys
+    inserted_after [] y ys it =
+        ap (λ e. pick e (new ∷ y ∷ ys) ((y.0, new.1) ∷ ys) (y ∷ inserted query new ys)) it
+    inserted_after (x ∷ xs) y ys it = by_place (query x.0) (inserted_after xs y ys it)
+      where
+        by_place : (place : Ordering)
+            → (inserted query new (xs ++ y ∷ ys) ≡ inserted query new xs ++ y ∷ ys)
+            → pick place (new ∷ x ∷ (xs ++ y ∷ ys)) ((x.0, new.1) ∷ (xs ++ y ∷ ys)) (x ∷ inserted query new (xs ++ y ∷ ys))
+              ≡ pick place (new ∷ x ∷ xs) ((x.0, new.1) ∷ xs) (x ∷ inserted query new xs) ++ y ∷ ys
+        by_place Less _ = refl
+        by_place Equal _ = refl
+        by_place Greater later = ap (λ e. x ∷ e) later
+
+    pub inserted_at : (xs : List (K × V)) (y : K × V) (ys : List (K × V)) → Before xs → query y.0 ≡ Equal
+        → inserted query new (xs ++ y ∷ ys) ≡ xs ++ (y.0, new.1) ∷ ys
+    inserted_at xs y ys before here =
+        inserted_before xs (y ∷ ys) before
+        ∙ ap (λ e. xs ++ pick e (new ∷ y ∷ ys) ((y.0, new.1) ∷ ys) (y ∷ inserted query new ys)) here
+
+  -- ---- `removed`
+
+  pub removed_before : (xs ys : List (K × V)) → Before xs → removed query (xs ++ ys) ≡ xs ++ removed query ys
+  removed_before [] _ _ = refl
+  removed_before (x ∷ xs) ys it =
+      ap (λ e. cond (is_eq e) (xs ++ ys) (x ∷ removed query (xs ++ ys))) it.0 ∙ ap (λ e. x ∷ e) (removed_before xs ys it.1)
+
+  pub removed_none : (ys : List (K × V)) → After ys → removed query ys ≡ ys
+  removed_none [] _ = refl
+  removed_none (y ∷ ys) it =
+      ap (λ e. cond (is_eq e) ys (y ∷ removed query ys)) it.0 ∙ ap (λ e. y ∷ e) (removed_none ys it.1)
+
+  pub removed_after : (xs ys : List (K × V)) → After ys → removed query (xs ++ ys) ≡ removed query xs ++ ys
+  removed_after [] ys it = removed_none ys it
+  removed_after (x ∷ xs) ys it = by_test (is_eq (query x.0)) (removed_after xs ys it)
+    where
+      by_test : (p : Bool) → removed query (xs ++ ys) ≡ removed query xs ++ ys
+          → cond p (xs ++ ys) (x ∷ removed query (xs ++ ys)) ≡ cond p xs (x ∷ removed query xs) ++ ys
+      by_test true _ = refl
+      by_test false later = ap (λ e. x ∷ e) later
+
+  pub removed_at : (xs : List (K × V)) (y : K × V) (ys : List (K × V)) → Before xs → query y.0 ≡ Equal
+      → removed query (xs ++ y ∷ ys) ≡ xs ++ ys
+  removed_at xs y ys before here =
+      removed_before xs (y ∷ ys) before ∙ ap (λ e. xs ++ cond (is_eq e) ys (y ∷ removed query ys)) here
+
+  -- ---- `changed`
+
+  mod _ (value : V) where
+    pub changed_before : (xs ys : List (K × V)) → Before xs → changed query value (xs ++ ys) ≡ xs ++ changed query value ys
+    changed_before [] _ _ = refl
+    changed_before (x ∷ xs) ys it =
+        ap (λ e. cond (is_eq e) ((x.0, value) ∷ (xs ++ ys)) (x ∷ changed query value (xs ++ ys))) it.0
+        ∙ ap (λ e. x ∷ e) (changed_before xs ys it.1)
+
+    pub changed_none : (ys : List (K × V)) → After ys → changed query value ys ≡ ys
+    changed_none [] _ = refl
+    changed_none (y ∷ ys) it =
+        ap (λ e. cond (is_eq e) ((y.0, value) ∷ ys) (y ∷ changed query value ys)) it.0
+        ∙ ap (λ e. y ∷ e) (changed_none ys it.1)
+
+    pub changed_after : (xs ys : List (K × V)) → After ys → changed query value (xs ++ ys) ≡ changed query value xs ++ ys
+    changed_after [] ys it = changed_none ys it
+    changed_after (x ∷ xs) ys it = by_test (is_eq (query x.0)) (changed_after xs ys it)
+      where
+        by_test : (p : Bool) → changed query value (xs ++ ys) ≡ changed query value xs ++ ys
+            → cond p ((x.0, value) ∷ (xs ++ ys)) (x ∷ changed query value (xs ++ ys))
+              ≡ cond p ((x.0, value) ∷ xs) (x ∷ changed query value xs) ++ ys
+        by_test true _ = refl
+        by_test false later = ap (λ e. x ∷ e) later
+
+    pub changed_at : (xs : List (K × V)) (y : K × V) (ys : List (K × V)) → Before xs → query y.0 ≡ Equal
+        → changed query value (xs ++ y ∷ ys) ≡ xs ++ (y.0, value) ∷ ys
+    changed_at xs y ys before here =
+        changed_before xs (y ∷ ys) before
+        ∙ ap (λ e. xs ++ cond (is_eq e) ((y.0, value) ∷ ys) (y ∷ changed query value ys)) here
+
+-- ---- Both ends
+
+mod _ {A : Type 0} where
+  pub first_append : (xs : List A) (y : A) (ys zs : List A) → first ((xs ++ y ∷ ys) ++ zs) ≡ first (xs ++ y ∷ ys)
+  first_append [] _ _ _ = refl
+  first_append (_ ∷ _) _ _ _ = refl
+
+  pub without_first_append : (xs : List A) (y : A) (ys zs : List A)
+      → without_first ((xs ++ y ∷ ys) ++ zs) ≡ without_first (xs ++ y ∷ ys) ++ zs
+  without_first_append [] _ _ _ = refl
+  without_first_append (_ ∷ _) _ _ _ = refl
+
+  pub last_append : (other : Option A) (xs : List A) (y : A) (ys : List A) → last_or other (xs ++ y ∷ ys) ≡ last_or (Some y) ys
+  last_append _ [] _ _ = refl
+  last_append _ (x ∷ xs) y ys = last_append (Some x) xs y ys
+
+  pub without_last_append : (xs : List A) (y : A) (ys : List A)
+      → without_last (xs ++ y ∷ ys) ≡ xs ++ without_last (y ∷ ys)
+  without_last_append [] _ _ = refl
+  without_last_append (x ∷ []) _ _ = refl
+  without_last_append (x ∷ (z ∷ xs)) y ys = ap (λ e. x ∷ e) (without_last_append (z ∷ xs) y ys)
+
+-- ---- Order
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (query : K → Ordering) where
+  -- The query is for a key of the same order.
+  abbrev pub Follows : Type 0
+  Follows = (a b : K) → cmp a b ≡ Less → query a ≢ Greater → query b ≡ Less
+
+  pub split_of : Follows → (xs : List (K × V)) → Ascending cmp xs → Split query xs
+  split_of _ [] _ = tt
+  split_of follows (x ∷ xs) it =
+      (λ here. each_map xs (λ later less. follows x.0 later.0 less here) it.0, split_of follows xs it.1)
+
+  pub each_removed : {P : K × V → Type 0} (xs : List (K × V)) → Each P xs → Each P (removed query xs)
+  each_removed [] _ = tt
+  each_removed {P} (x ∷ xs) it = by_test (is_eq (query x.0)) (each_removed xs it.1)
+    where
+      by_test : (p : Bool) → Each P (removed query xs) → Each P (cond p xs (x ∷ removed query xs))
+      by_test true _ = it.1
+      by_test false later = (it.0, later)
+
+  pub removed_ascending : (xs : List (K × V)) → Ascending cmp xs → Ascending cmp (removed query xs)
+  removed_ascending [] _ = tt
+  removed_ascending (x ∷ xs) it = by_test (is_eq (query x.0)) (each_removed xs it.0) (removed_ascending xs it.1)
+    where
+      by_test : (p : Bool) → Each (λ later. cmp x.0 later.0 ≡ Less) (removed query xs) → Ascending cmp (removed query xs)
+          → Ascending cmp (cond p xs (x ∷ removed query xs))
+      by_test true _ _ = it.1
+      by_test false one later = (one, later)
+
+  mod _ (value : V) where
+    pub each_changed : {P : K → Type 0} (xs : List (K × V)) → Each (λ pair. P pair.0) xs
+        → Each (λ pair. P pair.0) (changed query value xs)
+    each_changed [] _ = tt
+    each_changed {P} (x ∷ xs) it = by_test (is_eq (query x.0)) (each_changed {P = P} xs it.1)
+      where
+        by_test : (p : Bool) → Each (λ pair. P pair.0) (changed query value xs)
+            → Each (λ pair. P pair.0) (cond p ((x.0, value) ∷ xs) (x ∷ changed query value xs))
+        by_test true _ = (it.0, it.1)
+        by_test false later = (it.0, later)
+
+    pub changed_ascending : (xs : List (K × V)) → Ascending cmp xs → Ascending cmp (changed query value xs)
+    changed_ascending [] _ = tt
+    changed_ascending (x ∷ xs) it =
+        by_test (is_eq (query x.0)) (each_changed {P = λ later. cmp x.0 later ≡ Less} xs it.0) (changed_ascending xs it.1)
+      where
+        by_test : (p : Bool) → Each (λ later. cmp x.0 later.0 ≡ Less) (changed query value xs)
+            → Ascending cmp (changed query value xs)
+            → Ascending cmp (cond p ((x.0, value) ∷ xs) (x ∷ changed query value xs))
+        by_test true _ _ = (it.0, it.1)
+        by_test false one later = (one, later)
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (order : IsTotalOrder cmp) where
+  pub follows_itself : (key : K) → Follows {V = V} cmp (cmp key)
+  follows_itself key a b less here =
+      by_ordering (cmp key a) (λ is. order.trans key a b is less) (λ is. order.congr key a b is ∙ less)
+        λ is. absurd (here is)
+
+  mod _ (new : K × V) where
+    each_inserted : {P : K → Type 0} (xs : List (K × V)) → P new.0 → Each (λ pair. P pair.0) xs
+        → Each (λ pair. P pair.0) (inserted (cmp new.0) new xs)
+    each_inserted [] here _ = (here, tt)
+    each_inserted {P} (x ∷ xs) here it = by_place (cmp new.0 x.0) (each_inserted {P = P} xs here it.1)
+      where
+        by_place : (place : Ordering) → Each (λ pair. P pair.0) (inserted (cmp new.0) new xs)
+            → Each (λ pair. P pair.0) (pick place (new ∷ x ∷ xs) ((x.0, new.1) ∷ xs) (x ∷ inserted (cmp new.0) new xs))
+        by_place Less _ = (here, it)
+        by_place Equal _ = (it.0, it.1)
+        by_place Greater later = (it.0, later)
+
+    pub inserted_ascending : (xs : List (K × V)) → Ascending cmp xs → Ascending cmp (inserted (cmp new.0) new xs)
+    inserted_ascending [] _ = (tt, tt)
+    inserted_ascending (x ∷ xs) it = by_place (cmp new.0 x.0) refl (inserted_ascending xs it.1)
+      where
+        by_place : (place : Ordering) → cmp new.0 x.0 ≡ place → Ascending cmp (inserted (cmp new.0) new xs)
+            → Ascending cmp (pick place (new ∷ x ∷ xs) ((x.0, new.1) ∷ xs) (x ∷ inserted (cmp new.0) new xs))
+        by_place Less is _ =
+            ((is, each_map xs (λ later less. order.trans new.0 x.0 later.0 is less) it.0), it)
+        by_place Equal _ _ = (it.0, it.1)
+        by_place Greater is later =
+            (each_inserted {P = λ later. cmp x.0 later ≡ Less} xs (flipped order is) it.0, later)
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) where
+  pub without_first_ascending : (xs : List (K × V)) → Ascending cmp xs → Ascending cmp (without_first xs)
+  without_first_ascending [] _ = tt
+  without_first_ascending (_ ∷ _) it = it.1
+
+  each_without_last : {P : K × V → Type 0} (xs : List (K × V)) → Each P xs → Each P (without_last xs)
+  each_without_last [] _ = tt
+  each_without_last (_ ∷ []) _ = tt
+  each_without_last (_ ∷ (y ∷ xs)) it = (it.0, each_without_last (y ∷ xs) it.1)
+
+  pub without_last_ascending : (xs : List (K × V)) → Ascending cmp xs → Ascending cmp (without_last xs)
+  without_last_ascending [] _ = tt
+  without_last_ascending (_ ∷ []) _ = tt
+  without_last_ascending (_ ∷ (y ∷ xs)) it = (each_without_last (y ∷ xs) it.0, without_last_ascending (y ∷ xs) it.1)
+
+-- ---- Keys that are there, and keys that aren't
+
+mod _ {K V : Type 0} (query : K → Ordering) where
+  pub inserted_length : (new : K × V) (xs : List (K × V)) → found query xs ≡ None
+      → length (inserted query new xs) ≡ suc (length xs)
+  inserted_length _ [] _ = refl
+  inserted_length new (x ∷ xs) absent = by_place (query x.0) absent (inserted_length new xs)
+    where
+      by_place : (place : Ordering) → cond (is_eq place) (Some x) (found query xs) ≡ None
+          → (found query xs ≡ None → length (inserted query new xs) ≡ suc (length xs))
+          → length (pick place (new ∷ x ∷ xs) ((x.0, new.1) ∷ xs) (x ∷ inserted query new xs)) ≡ suc (length (x ∷ xs))
+      by_place Less _ _ = refl
+      by_place Equal is _ = absurd (grind only is)
+      by_place Greater is later = ap suc (later is)
+
+  pub inserted_there : (new : K × V) (xs : List (K × V)) → Split query xs → (y : K × V) → found query xs ≡ Some y
+      → inserted query new xs ≡ changed query new.1 xs
+  inserted_there _ [] _ _ is = absurd (grind only is)
+  inserted_there new (x ∷ xs) split y is = by_place (query x.0) refl is (inserted_there new xs split.1 y)
+    where
+      by_place : (place : Ordering) → query x.0 ≡ place → cond (is_eq place) (Some x) (found query xs) ≡ Some y
+          → (found query xs ≡ Some y → inserted query new xs ≡ changed query new.1 xs)
+          → pick place (new ∷ x ∷ xs) ((x.0, new.1) ∷ xs) (x ∷ inserted query new xs)
+            ≡ cond (is_eq place) ((x.0, new.1) ∷ xs) (x ∷ changed query new.1 xs)
+      by_place Less less there _ =
+          absurd (grind only (sym (found_none query xs (split.0 λ e. grind only (less, e))) ∙ there))
+      by_place Equal _ _ _ = refl
+      by_place Greater _ there later = ap (λ e. x ∷ e) (later there)
+
+-- A query by a borrowed key orders the keys as they are ordered.
+pub follows_query : {K V Q : Type 0} (cmp : K → K → Ordering) (query_cmp : Q → Q → Ordering) (borrowed : K → Q)
+    → IsTotalOrder query_cmp → ((x y : K) → query_cmp (borrowed x) (borrowed y) ≡ cmp x y)
+    → (key : Q) → Follows {V = V} cmp (λ stored. query_cmp key (borrowed stored))
+follows_query {V = V} cmp query_cmp borrowed order keeps key a b less here =
+    follows_itself {V = V} query_cmp order key (borrowed a) (borrowed b) (keeps a b ∙ less) here

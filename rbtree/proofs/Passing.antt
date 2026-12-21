@@ -1,0 +1,452 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Walking through a tree from either end.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    [], Bool, List, None, Some, false, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from native.List use get_elem?
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link
+from Rattle.rbtree.specs.Links use Linked, depth_from, far_of, links, near_of, root_of, same, uses
+from Rattle.rbtree.specs.Trees use Tree, cells, end_place, height, leaf, max, near, node
+from Rattle.rbtree.specs.Walks use
+    AllStand, Stands, Walks, ahead, lay, part_at, places_at, places_between, places_from, times
+from Rattle.rbtree.specs use Each
+from Rattle.rbtree.crate.proofs.Lists use each_append
+from Rattle.rbtree.crate.proofs.Mending use same_itself
+from Rattle.rbtree.crate.proofs.Places use max_left, max_right
+from Rattle.rbtree.crate.proofs.Reading use map_append
+from Rattle.rbtree.crate.proofs.Shapes use tally, uses_cells
+from native.List use length-append, take-append, take-length
+
+mod _ {A : Type 0} where
+  -- ---- Lists from either side
+
+  pub lay_assoc : (side : Bool) (a b c : List A) → lay side (lay side a b) c ≡ lay side a (lay side b c)
+  lay_assoc false a b c = append_assoc a b c
+  lay_assoc true a b c = sym (append_assoc c b a)
+
+  pub lay_none : (side : Bool) (a : List A) → lay side a [] ≡ a
+  lay_none false a = append-nil a
+  lay_none true _ = refl
+
+  pub none_lay : (side : Bool) (a : List A) → lay side [] a ≡ a
+  none_lay false _ = refl
+  none_lay true a = append-nil a
+
+  -- ---- The places of a tree
+
+  unfoldable pub spots : Tree A → List ℕ
+  spots t = map (λ (cell : ℕ × A). cell.0) (cells t)
+
+  pub spots_node : (at : ℕ) (red : Bool) (x : A) (l r : Tree A) → spots (node at red x l r) ≡ spots l ++ at ∷ spots r
+  unfolding spots
+  spots_node at _ x l r = map_append (λ (cell : ℕ × A). cell.0) (cells l) ((at, x) ∷ cells r)
+
+  pub places_are : (links : List nodes-Link) (fuel : ℕ) (t : Tree A) → height t ≤ fuel → Linked links t
+      → places_from fuel links (root_of t) ≡ spots t
+  unfolding spots
+  places_are _ zero leaf _ _ = refl
+  places_are links (suc fuel) leaf _ ends =
+      ap (λ e. elim e as (λ _. List ℕ) [
+          | None ↦ []
+          | Some it ↦ places_from fuel links it.left ++ NIL ∷ places_from fuel links it.right
+        ]) ends
+  places_are _ zero (node _ _ _ _ _) high _ = absurd (omega only high)
+  places_are links (suc fuel) (node at red x l r) high linked =
+      let a = max_left (height l) (height r) in
+      let b = max_right (height l) (height r) in
+      ap (λ e. elim e as (λ _. List ℕ) [
+          | None ↦ []
+          | Some it ↦ places_from fuel links it.left ++ at ∷ places_from fuel links it.right
+        ]) linked.0
+      ∙ ap (λ e. e ++ at ∷ places_from fuel links (root_of r)) (places_are links fuel l (omega only (high, a)) linked.1)
+      ∙ ap (λ e. spots l ++ at ∷ e) (places_are links fuel r (omega only (high, b)) linked.2)
+      ∙ sym (spots_node at red x l r)
+
+  pub depth_from_is : (links : List nodes-Link) (fuel : ℕ) (t : Tree A) → height t ≤ fuel → Linked links t
+      → depth_from fuel links (root_of t) ≡ height t
+  depth_from_is _ zero leaf _ _ = refl
+  depth_from_is links (suc fuel) leaf _ ends =
+      ap (λ e. elim e as (λ _. ℕ) [
+          | None ↦ 0
+          | Some it ↦ suc (max (depth_from fuel links it.left) (depth_from fuel links it.right))
+        ]) ends
+  depth_from_is _ zero (node _ _ _ _ _) high _ = absurd (omega only high)
+  depth_from_is links (suc fuel) (node at red x l r) high linked =
+      let a = max_left (height l) (height r) in
+      let b = max_right (height l) (height r) in
+      ap (λ e. elim e as (λ _. ℕ) [
+          | None ↦ 0
+          | Some it ↦ suc (max (depth_from fuel links it.left) (depth_from fuel links it.right))
+        ]) linked.0
+      ∙ ap (λ e. suc (max e (depth_from fuel links (root_of r)))) (depth_from_is links fuel l (omega only (high, a)) linked.1)
+      ∙ ap (λ e. suc (max (height l) e)) (depth_from_is links fuel r (omega only (high, b)) linked.2)
+
+  pub within_all : (links : List nodes-Link) (t : Tree A) → Linked links t → Each (λ p. p < length links) (spots t)
+  unfolding spots
+  within_all _ leaf _ = tt
+  within_all links (node at red x l r) it =
+      subst (Each λ p. p < length links) (sym (spots_node at red x l r))
+        (each_append (spots l) (at ∷ spots r) (within_all links l it.1) (at_bound links at it.0, within_all links r it.2))
+
+  -- A tree without its items.
+  bare : Tree A → Tree Unit
+  bare leaf = leaf
+  bare (node at red _ l r) = node at red tt (bare l) (bare r)
+
+  bare_root : (t : Tree A) → root_of (bare t) ≡ root_of t
+  unfolding bare
+  bare_root leaf = refl
+  bare_root (node _ _ _ _ _) = refl
+
+  bare_height : (t : Tree A) → height (bare t) ≡ height t
+  unfolding bare
+  bare_height leaf = refl
+  bare_height (node _ _ _ l r) = ap (λ e. suc (max e (height (bare r)))) (bare_height l) ∙ ap (λ e. suc (max (height l) e)) (bare_height r)
+
+  bare_linked : (links : List nodes-Link) (t : Tree A) → Linked links t → Linked links (bare t)
+  unfolding bare
+  bare_linked _ leaf it = it
+  bare_linked links (node at red _ l r) it =
+      (it.0
+          ∙ ap (λ e. Some (record { left = e; right = root_of r; red = red })) (sym (bare_root l))
+          ∙ ap (λ e. Some (record { left = root_of (bare l); right = e; red = red })) (sym (bare_root r)),
+        bare_linked links l it.1, bare_linked links r it.2)
+
+  pub stands_of : (links : List nodes-Link) (t : Tree A) → Linked links t → height t ≤ length links → (at : ℕ) → at ≡ root_of t
+      → Stands links at
+  stands_of links t linked low at is =
+      let same = bare_height t in
+      (bare t, bare_linked links t linked, is ∙ sym (bare_root t), omega only (low, same))
+
+  pub times_spots : (p : ℕ) (t : Tree A) → times p (spots t) ≡ uses p t
+  unfolding spots
+  times_spots p t = counted (cells t) ∙ sym (uses_cells p t)
+    where
+      counted : (all : List (ℕ × A)) → times p (map (λ (cell : ℕ × A). cell.0) all) ≡ tally p all
+      counted [] = refl
+      counted (cell ∷ rest) = ap (λ e. same p cell.0 + e) (counted rest)
+
+-- ---- One node on the way
+
+mod _ (links : List nodes-Link) where
+  nothing_at : (at : ℕ) → get_elem? links at ≡ None → places_at links at ≡ []
+  nothing_at at none = by_fuel (length links)
+    where
+      by_fuel : (fuel : ℕ) → places_from fuel links at ≡ []
+      by_fuel zero = refl
+      by_fuel (suc fuel) =
+          ap (λ e. elim e as (λ _. List ℕ) [
+              | None ↦ []
+              | Some it ↦ places_from fuel links it.left ++ at ∷ places_from fuel links it.right
+            ]) none
+
+  pub ends_here : (at : ℕ) → get_elem? links at ≡ None → places_at links at ≡ []
+  ends_here = nothing_at
+
+  -- The node at the root of what stands there.
+  pub opens : (at : ℕ) → Stands links at → {it : nodes-Link} → get_elem? links at ≡ Some it → (side : Bool)
+      → Stands links (near_of side it)
+        × (depth_from (length links) links (near_of side it) < depth_from (length links) links at)
+        × (places_at links at ≡ lay side (places_at links (near_of side it)) (part_at side links at))
+  opens at (leaf, linked, is, _) there _ = absurd (grind only (sym linked ∙ ap (get_elem? links) (sym is) ∙ there))
+  opens at (node b red x l r, linked, is, high) {it} there side =
+      let one : it ≡ record { left = root_of l; right = root_of r; red = red } =
+        grind only (sym there ∙ ap (get_elem? links) is ∙ linked.0) in
+      let a = max_left (height l) (height r) in
+      let c = max_right (height l) (height r) in
+      let n = length links in
+      let low_l : height l ≤ n = omega only (high, a) in
+      let low_r : height r ≤ n = omega only (high, c) in
+      let deep = ap (depth_from n links) is ∙ depth_from_is links n (node b red x l r) high linked in
+      let deep_l = depth_from_is links n l low_l linked.1 in
+      let deep_r = depth_from_is links n r low_r linked.2 in
+      let all_l = places_are links n l low_l linked.1 in
+      let all_r = places_are links n r low_r linked.2 in
+      let all : places_at links at ≡ places_at links (root_of l) ++ b ∷ places_at links (root_of r) =
+        ap (places_at links) is ∙ places_are links n (node b red x l r) high linked ∙ spots_node b red x l r
+        ∙ ap (λ e. e ++ b ∷ spots r) (sym all_l) ∙ ap (λ e. places_at links (root_of l) ++ b ∷ e) (sym all_r) in
+      let part : (side : Bool) → part_at side links at
+            ≡ lay side [ b ] (places_at links (far_of side (record { left = root_of l; right = root_of r; red = red }))) =
+        λ side. ap (part_at side links) is
+          ∙ ap (λ e. elim e as (λ _. List ℕ) [ None ↦ [] | Some it ↦ lay side [ b ] (places_at links (far_of side it)) ]) linked.0 in
+      subst (λ e. Stands links (near_of side e)
+          × (depth_from n links (near_of side e) < depth_from n links at)
+          × (places_at links at ≡ lay side (places_at links (near_of side e)) (part_at side links at))) (sym one)
+        (elim side as (λ side. let e : nodes-Link = record { left = root_of l; right = root_of r; red = red } in
+            Stands links (near_of side e)
+            × (depth_from n links (near_of side e) < depth_from n links at)
+            × (places_at links at ≡ lay side (places_at links (near_of side e)) (part_at side links at))) [
+          | false ↦ ((l, linked.1, refl, low_l), omega only (deep, deep_l, a), all ∙ ap (λ e. places_at links (root_of l) ++ e) (sym (part false)))
+          | true ↦
+            ((r, linked.2, refl, low_r), omega only (deep, deep_r, c),
+              all ∙ sym (append_assoc (places_at links (root_of l)) [ b ] (places_at links (root_of r)))
+              ∙ ap (λ e. e ++ places_at links (root_of r)) (sym (part true)))
+        ])
+
+  pub far_opens : (at : ℕ) → Stands links at → {it : nodes-Link} → get_elem? links at ≡ Some it → (side : Bool)
+      → Stands links (far_of side it) × (depth_from (length links) links (far_of side it) < depth_from (length links) links at)
+  far_opens at stands there false = let it = opens at stands there true in (it.0, it.1)
+  far_opens at stands there true = let it = opens at stands there false in (it.0, it.1)
+
+  pub part_is : (at : ℕ) {it : nodes-Link} → get_elem? links at ≡ Some it → (side : Bool)
+      → part_at side links at ≡ lay side [ at ] (places_at links (far_of side it))
+  part_is at there side =
+      ap (λ e. elim e as (λ _. List ℕ) [ None ↦ [] | Some it ↦ lay side [ at ] (places_at links (far_of side it)) ]) there
+
+  pub ahead_push : (side : Bool) (path : List ℕ) (at : ℕ)
+      → ahead side links (path ++ [ at ]) ≡ lay side (part_at side links at) (ahead side links path)
+  ahead_push side [] at = none_lay side (part_at side links at) ∙ sym (lay_none side (part_at side links at))
+  ahead_push side (p ∷ path) at =
+      ap (λ e. lay side e (part_at side links p)) (ahead_push side path at)
+      ∙ lay_assoc side (part_at side links at) (ahead side links path) (part_at side links p)
+
+  pub all_push : (path : List ℕ) (at : ℕ) → AllStand links path → at < length links → Stands links at
+      → AllStand links (path ++ [ at ])
+  all_push [] _ _ below it = (below, it, tt)
+  all_push (_ ∷ path) at all below it = (all.0, all.1, all_push path at all.2 below it)
+
+  pub all_pop : (path : List ℕ) (at : ℕ) → AllStand links (path ++ [ at ])
+      → AllStand links path × (at < length links) × Stands links at
+  all_pop [] _ all = (tt, all.0, all.1)
+  all_pop (_ ∷ path) at all = let (rest, below, it) = all_pop path at all.2 in ((all.0, all.1, rest), below, it)
+
+  -- A walk that is about to end has nothing ahead.
+  pub nothing_ahead : (side : Bool) (path : List ℕ) → path ≡ [] → ahead side links path ≡ []
+  nothing_ahead side _ is = ap (ahead side links) is
+
+-- ---- Two walks that meet
+
+times_append : (p : ℕ) (a b : List ℕ) → times p (a ++ b) ≡ times p a + times p b
+times_append _ [] _ = omega
+times_append p (q ∷ a) b = let later = times_append p a b in omega only later
+
+mod _ {A : Type 0} where
+  -- The last of two lists together is the last of the second, unless that is empty.
+  unsnoc : (xs ys c : List A) (b : A) → xs ++ ys ≡ c ++ [ b ] → ys ≢ [] → (ys' : List A) × (ys ≡ ys' ++ [ b ]) × (c ≡ xs ++ ys')
+  unsnoc [] _ c _ is _ = (c, is, refl)
+  unsnoc (x ∷ xs) ys [] b is some = absurd (some (none xs ys (grind only is)))
+    where
+      none : (xs ys : List A) → xs ++ ys ≡ [] → ys ≡ []
+      none [] _ is = is
+      none (_ ∷ _) _ is = absurd (grind only is)
+  unsnoc (x ∷ xs) ys (d ∷ c) b is some =
+      let head_ : x ≡ d = grind only is in
+      let tail_ : xs ++ ys ≡ c ++ [ b ] = grind only is in
+      let (ys', one, two) = unsnoc xs ys c b tail_ some in
+      (ys', one, ap (λ e. e ∷ c) (sym head_) ∙ ap (λ e. x ∷ e) two)
+
+  pub some_or_none : (xs : List A) → (xs ≡ []) ⊎ (xs ≢ [])
+  some_or_none [] = inl refl
+  some_or_none (_ ∷ _) = inr λ e. grind only e
+
+  pub two_nones : (xs ys : List A) → xs ++ ys ≡ [] → (xs ≡ []) × (ys ≡ [])
+  two_nones [] _ is = (refl, is)
+  two_nones (_ ∷ _) _ is = absurd (grind only is)
+
+mod _ (links : List nodes-Link) (root : ℕ) where
+  all : List ℕ
+  all = places_at links root
+
+  -- What is left is the middle part.
+  pub middle : (front back pre rest post : List ℕ) → places_at links root ≡ pre ++ (rest ++ post)
+      → ahead false links front ≡ rest ++ post → ahead true links back ≡ pre ++ rest
+      → places_between links root front back ≡ rest
+  middle front back pre rest post whole f b =
+      let sizes_f = ap length f ∙ length-append rest post in
+      let sizes_b = ap length b ∙ length-append pre rest in
+      let sizes = ap length whole ∙ length-append pre (rest ++ post) in
+      let sizes' = length-append rest post in
+      let many : length (ahead false links front) + length (ahead true links back) - length (places_at links root) ≡ length rest =
+        omega only (sizes_f, sizes_b, sizes, sizes') in
+      let no_more : length rest - length rest ≡ 0 = omega in
+      ap (λ e. take e (ahead false links front)) many ∙ ap (take (length rest)) f
+      ∙ take-append (length rest) rest post
+      ∙ ap (λ e. e ++ take (length rest - length rest) post) (take-length rest)
+      ∙ ap (λ e. rest ++ take e post) no_more ∙ append-nil rest
+
+  pub empty_walks : (stands : Stands links root) → ((p : ℕ) → times p (places_at links root) ≤ 1) → Walks links root [] []
+  empty_walks stands once = record {
+    stands = stands; once = once; front_stands = tt; back_stands = tt; spans = inl (refl, refl);
+  }
+
+  -- The way back starts with its last place.
+  pub last_ahead : (path : List ℕ) (b : ℕ) → b < length links → (c : List ℕ) × (ahead true links (path ++ [ b ]) ≡ c ++ [ b ])
+  last_ahead path b below =
+      let there = has_some links b below in
+      let left = places_at links there.0.left in
+      (ahead true links path ++ left,
+        ahead_push links true path b ∙ ap (λ e. ahead true links path ++ e) (part_is links b there.1 true)
+        ∙ sym (append_assoc (ahead true links path) left [ b ]))
+
+  pub first_ahead : (path : List ℕ) (b : ℕ) → b < length links → (c : List ℕ) × (ahead false links (path ++ [ b ]) ≡ b ∷ c)
+  first_ahead path b below =
+      let there = has_some links b below in
+      let right = places_at links there.0.right in
+      (right ++ ahead false links path,
+        ahead_push links false path b ∙ ap (λ e. e ++ ahead false links path) (part_is links b there.1 false))
+
+  alone : (ys : List ℕ) {x y : ℕ} → ys ++ [ y ] ≡ [ x ] → y ≡ x
+  alone [] is = grind only is
+  alone (_ ∷ []) is = absurd (grind only is)
+  alone (_ ∷ (_ ∷ _)) is = absurd (grind only is)
+
+  -- One step from the front.
+  pub front_steps : (front back front' : List ℕ) (at : ℕ) → Walks links root front back
+      → ahead false links front ≡ at ∷ ahead false links front' → AllStand links front'
+      → (back0 : List ℕ) (b : ℕ) → back ≡ back0 ++ [ b ] → b < length links
+      → ((b ≡ at) → places_between links root front back ≡ [ at ])
+        × ((b ≢ at) → Walks links root front' back
+          × (places_between links root front back ≡ at ∷ places_between links root front' back))
+  front_steps front back front' at it steps stands back0 b back_is below = elim it.spans [
+    | inl ends ↦ absurd (grind only (sym steps ∙ ap (ahead false links) ends.0))
+    | inr spans ↦
+      let (pre, rest, post, some, whole, f, b_is) = spans in
+      let was = middle front back pre rest post whole f b_is in
+      let (c, c_is) = last_ahead back0 b below in
+      let last_is : pre ++ rest ≡ c ++ [ b ] = sym b_is ∙ ap (ahead true links) back_is ∙ c_is in
+      by_rest rest some whole f b_is was last_is
+  ]
+    where
+      by_rest : {pre post c : List ℕ} (rest : List ℕ) → rest ≢ [] → places_at links root ≡ pre ++ (rest ++ post)
+          → ahead false links front ≡ rest ++ post → ahead true links back ≡ pre ++ rest
+          → places_between links root front back ≡ rest → pre ++ rest ≡ c ++ [ b ]
+          → ((b ≡ at) → places_between links root front back ≡ [ at ])
+            × ((b ≢ at) → Walks links root front' back
+              × (places_between links root front back ≡ at ∷ places_between links root front' back))
+      by_rest [] some _ _ _ _ _ = absurd (some refl)
+      by_rest {pre} {post} {c} (x ∷ more) some whole f b_is was last_is =
+          let x_is : x ≡ at = grind only (sym f ∙ steps) in
+          let f' : ahead false links front' ≡ more ++ post = grind only (sym steps ∙ f) in
+          elim (some_or_none more) [
+            | inl none ↦
+              (λ _. was ∙ ap (λ e. x ∷ e) none ∙ ap (λ e. e ∷ []) x_is,
+                λ differs.
+                  let (ys, one, _) = unsnoc pre (x ∷ more) c b last_is some in
+                  absurd (differs (alone ys (sym one ∙ ap (λ e. x ∷ e) none) ∙ x_is)))
+            | inr many ↦
+              (λ same_place.
+                  let moved_ : (pre ++ [ x ]) ++ more ≡ c ++ [ b ] = append_assoc pre [ x ] more ∙ last_is in
+                  let (ys, one, _) = unsnoc (pre ++ [ x ]) more c b moved_ many in
+                  let a = ap (times b) whole ∙ times_append b pre (x ∷ (more ++ post)) in
+                  let d = times_append b more post in
+                  let e = ap (times b) one ∙ times_append b ys [ b ] in
+                  let itself = same_itself b in
+                  let first_ : same b x ≡ 1 = ap (same b) (x_is ∙ sym same_place) ∙ itself in
+                  let most = it.once b in
+                  absurd (omega only (a, d, e, itself, first_, most)),
+                λ _.
+                  let whole' : places_at links root ≡ (pre ++ [ x ]) ++ (more ++ post) =
+                    whole ∙ sym (append_assoc pre [ x ] (more ++ post)) in
+                  let b_is' = b_is ∙ sym (append_assoc pre [ x ] more) in
+                  (record {
+                      stands = it.stands; once = it.once; front_stands = stands; back_stands = it.back_stands;
+                      spans = inr (pre ++ [ x ], more, post, many, whole', f', b_is');
+                    },
+                    was ∙ ap (λ e. e ∷ more) x_is ∙ ap (λ e. at ∷ e) (sym (middle front' back (pre ++ [ x ]) more post whole' f' b_is'))))
+          ]
+
+  -- One step from the back.
+  pub back_steps : (front back back' : List ℕ) (at : ℕ) → Walks links root front back
+      → ahead true links back ≡ ahead true links back' ++ [ at ] → AllStand links back'
+      → (front0 : List ℕ) (b : ℕ) → front ≡ front0 ++ [ b ] → b < length links
+      → ((b ≡ at) → places_between links root front back ≡ [ at ])
+        × ((b ≢ at) → Walks links root front back'
+          × (places_between links root front back ≡ places_between links root front back' ++ [ at ]))
+  back_steps front back back' at it steps stands front0 b front_is below = elim it.spans [
+    | inl ends ↦ absurd (never (ahead true links back') (sym steps ∙ ap (ahead true links) ends.1))
+    | inr spans ↦
+      let (pre, rest, post, some, whole, f, b_is) = spans in
+      let was = middle front back pre rest post whole f b_is in
+      let (c, c_is) = first_ahead front0 b below in
+      let first_is : rest ++ post ≡ b ∷ c = sym f ∙ ap (ahead false links) front_is ∙ c_is in
+      let (more, rest_is, back_is) = unsnoc pre rest (ahead true links back') at (sym b_is ∙ steps) some in
+      elim (some_or_none more) [
+        | inl none ↦
+          let one : rest ≡ [ at ] = rest_is ∙ ap (λ e. e ++ [ at ]) none in
+          (λ _. was ∙ one, λ differs. absurd (differs (grind only (sym first_is ∙ ap (λ e. e ++ post) one))))
+        | inr many ↦
+          let whole' : places_at links root ≡ pre ++ (more ++ (at ∷ post)) =
+            whole ∙ ap (λ e. pre ++ (e ++ post)) rest_is ∙ ap (λ e. pre ++ e) (append_assoc more [ at ] post) in
+          let f' : ahead false links front ≡ more ++ at ∷ post =
+            f ∙ ap (λ e. e ++ post) rest_is ∙ append_assoc more [ at ] post in
+          (λ same_place. absurd (twice more many pre post whole' (sym (append_assoc more [ at ] post) ∙ ap (λ e. e ++ post) (sym rest_is) ∙ first_is) same_place),
+            λ _.
+              (record {
+                  stands = it.stands; once = it.once; front_stands = it.front_stands; back_stands = stands;
+                  spans = inr (pre, more, at ∷ post, many, whole', f', back_is);
+                },
+                was ∙ rest_is ∙ ap (λ e. e ++ [ at ]) (sym (middle front back' pre more (at ∷ post) whole' f' back_is))))
+      ]
+  ]
+    where
+      never : (xs : List ℕ) {x : ℕ} → xs ++ [ x ] ≡ [] → ⊥
+      never [] is = grind only is
+      never (_ ∷ _) is = grind only is
+
+      twice : (more : List ℕ) → more ≢ [] → (pre post : List ℕ) {c : List ℕ} → places_at links root ≡ pre ++ (more ++ (at ∷ post))
+          → more ++ at ∷ post ≡ b ∷ c → b ≡ at → ⊥
+      twice [] some _ _ _ _ _ = some refl
+      twice (y ∷ more) _ pre post whole first_is same_place =
+          let y_is : y ≡ b = grind only first_is in
+          let a = ap (times b) whole ∙ times_append b pre (y ∷ (more ++ at ∷ post)) in
+          let d = times_append b more (at ∷ post) in
+          let itself = same_itself b in
+          let first_ : same b y ≡ 1 = ap (same b) y_is ∙ itself in
+          let other : same b at ≡ 1 = ap (same b) (sym same_place) ∙ itself in
+          let most = it.once b in
+          absurd (omega only (a, d, first_, other, most))
+
+-- A list and its last element.
+pub as_snoc : {A : Type 0} (xs : List A) {x : A} → get_elem? xs (length xs - 1) ≡ Some x → xs ≡ take (length xs - 1) xs ++ [ x ]
+as_snoc [] is = absurd (grind only is)
+as_snoc (y ∷ []) is = grind only is
+as_snoc (y ∷ (z ∷ xs)) {x} is =
+    let n : length (y ∷ (z ∷ xs)) - 1 ≡ suc (length (z ∷ xs) - 1) = omega in
+    let later = as_snoc (z ∷ xs) {x = x} (sym (ap (get_elem? (y ∷ (z ∷ xs))) n) ∙ is) in
+    ap (λ e. y ∷ e) later ∙ ap (λ e. take e (y ∷ (z ∷ xs)) ++ [ x ]) (sym n)
+
+-- The end of a tree, from its near child.
+pub end_near : {A : Type 0} (side : Bool) (none at : ℕ) (red : Bool) (x : A) (l r : Tree A)
+    → end_place none side (node at red x l r) ≡ end_place at side (near side (node at red x l r))
+end_near false _ _ _ _ leaf _ = refl
+end_near false none at _ _ (node b color y l m) _ = no_matter false none at b color y l m
+  where
+    no_matter : {A : Type 0} (side : Bool) (one other : ℕ) (b : ℕ) (color : Bool) (y : A) (l m : Tree A)
+        → end_place one side (node b color y l m) ≡ end_place other side (node b color y l m)
+    no_matter false _ _ _ _ _ leaf _ = refl
+    no_matter false one other _ _ _ (node c red z l m) _ = no_matter false one other c red z l m
+    no_matter true _ _ _ _ _ _ leaf = refl
+    no_matter true one other _ _ _ _ (node c red z l m) = no_matter true one other c red z l m
+end_near true _ _ _ _ _ leaf = refl
+end_near true none at _ _ _ (node b color y l m) = no_matter true none at b color y l m
+  where
+    no_matter : {A : Type 0} (side : Bool) (one other : ℕ) (b : ℕ) (color : Bool) (y : A) (l m : Tree A)
+        → end_place one side (node b color y l m) ≡ end_place other side (node b color y l m)
+    no_matter false _ _ _ _ _ leaf _ = refl
+    no_matter false one other _ _ _ (node c red z l m) _ = no_matter false one other c red z l m
+    no_matter true _ _ _ _ _ _ leaf = refl
+    no_matter true one other _ _ _ _ (node c red z l m) = no_matter true one other c red z l m
+
+-- A walk with nothing ahead has ended.
+pub ended : (links : List nodes-Link) (side : Bool) (path : List ℕ) → AllStand links path → ahead side links path ≡ [] → path ≡ []
+ended _ _ [] _ _ = refl
+ended links side (at ∷ later) stands none =
+    let there = has_some links at stands.0 in
+    absurd (by_side side (sym (ap (lay side (ahead side links later)) (part_is links at there.1 side)) ∙ none))
+  where
+    by_side : (side : Bool) {a b : List ℕ} {p : ℕ} → lay side a (lay side [ p ] b) ≡ [] → ⊥
+    by_side false {a = a} {b = b} {p = p} is = grind only ((two_nones a (p ∷ b) is).1)
+    by_side true {a = a} {b = b} {p = p} is = grind only ((two_nones b [ p ] (two_nones (b ++ [ p ]) a is).0).1)
+
+pub take_none : {A : Type 0} (n : ℕ) → take {A = A} n [] ≡ []
+take_none zero = refl
+take_none (suc _) = refl
+
+pub nothing_between : (links : List nodes-Link) (root : ℕ) (back : List ℕ) → places_between links root [] back ≡ []
+nothing_between links root back = take_none (0 + length (ahead true links back) - length (places_at links root))

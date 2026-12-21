@@ -1,0 +1,156 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Every change of a map leaves sound nodes, and does to the list what it should.
+
+from RattleGenerated.Prelude use Bool, List, Some, false, length, refl, true, ℕ, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Node
+from Rattle.rbtree.specs.Links use Leaves, Filled, item_of, items, links
+from Rattle.rbtree.specs.Trees use
+    flat, Level, RedBlack, Tree, cells, cut, end_item, end_place, fork, is_red, joined, leaf, node, spliced, unhooked,
+    without_end
+from Rattle.rbtree.specs use Ascending, Each, Gapped, Sound
+from Rattle.rbtree.crate.proofs.Balance use Lowered
+from Rattle.rbtree.crate.proofs.Lists use each_append, each_parts
+from Rattle.rbtree.crate.proofs.Mending use same_apart, same_itself
+from Rattle.rbtree.crate.proofs.Moving use spliced_cells
+from Rattle.rbtree.crate.proofs.Places use More
+from Rattle.rbtree.crate.proofs.Reading use length_map
+from Rattle.rbtree.crate.proofs.Shapes use joined_cells, same_uses
+
+-- ---- Trees whose cells are the same have the same items at the same places
+
+mod _ {A : Type 0} (items : List A) where
+  to_cells : (t : Tree A) → Filled items t → Each (λ (cell : ℕ × A). get_elem? items cell.0 ≡ Some cell.1) (cells t)
+  to_cells leaf _ = tt
+  to_cells (node at _ x l r) it = each_append (cells l) ((at, x) ∷ cells r) (to_cells l it.1) (it.0, to_cells r it.2)
+
+  from_cells : (t : Tree A) → Each (λ (cell : ℕ × A). get_elem? items cell.0 ≡ Some cell.1) (cells t) → Filled items t
+  from_cells leaf _ = tt
+  from_cells (node at _ x l r) it =
+      let (on_left, rest) = each_parts (cells l) ((at, x) ∷ cells r) it in
+      (rest.0, from_cells l on_left, from_cells r rest.1)
+
+  pub same_filled : (t s : Tree A) → cells t ≡ cells s → Filled items t → Filled items s
+  same_filled t s is it =
+      from_cells s (subst (Each λ (cell : ℕ × A). get_elem? items cell.0 ≡ Some cell.1) is (to_cells t it))
+
+-- ---- After a removal
+
+mod _ {K V : Type 0} (cmp : K → K → Ordering) (nodes mid : List (nodes-Node K V)) (root : ℕ) (it : Sound cmp nodes root)
+    (part : Tree (K × V) × Bool) (new_root : ℕ) (short : Bool) (left : Leaves it.tree (links nodes) (links mid, new_root, short) part)
+    (same_items : items mid ≡ items nodes) (low : (h : ℕ) → Level h it.tree → Lowered h (is_red it.tree) part)
+    (ascending : Ascending cmp (flat part.0)) where
+  same_length : length mid ≡ length nodes
+  same_length = sym (length_map item_of mid) ∙ ap length same_items ∙ length_map item_of nodes
+
+  shape_left : RedBlack part.0
+  shape_left =
+      let (h, level) = it.shape.level in
+      let lowered = low h level in
+      let (k, _, level_left) = lowered.level in
+      record { black_root = lowered.black it.shape.black_root; calm = lowered.calm; level = (k, level_left) }
+
+  filled_mid : Filled (items mid) it.tree
+  filled_mid = subst (λ e. Filled e it.tree) (sym same_items) it.filled
+
+  pub nothing_gone : cells part.0 ≡ cells it.tree → (now : Sound cmp mid new_root) × (flat now.tree ≡ flat part.0)
+  nothing_gone is =
+      (record {
+        tree = part.0;
+        starts = left.becomes.starts;
+        linked = left.becomes.linked;
+        filled = same_filled (items mid) it.tree part.0 (sym is) filled_mid;
+        full = λ p below. same_uses part.0 it.tree is p ∙ it.full p (let e = same_length in omega only (below, e));
+        size = ap length is ∙ it.size ∙ sym same_length;
+        shape = shape_left;
+        ascending = ascending;
+      }, refl)
+
+  pub one_gone : (gap : ℕ) → gap < length nodes → More gap part.0 it.tree → Filled (items mid) part.0
+      → (now : Gapped cmp mid gap new_root) × (flat now.tree ≡ flat part.0)
+  one_gone gap below more filled =
+      let lengths_ = same_length in
+      let gap_once = it.full gap below in
+      let gap_more = more.0 gap in
+      let itself = same_itself gap in
+      (record {
+        tree = part.0;
+        starts = left.becomes.starts;
+        linked = left.becomes.linked;
+        filled = filled;
+        below = omega only (below, lengths_);
+        full = λ p low_ differs.
+            let a = it.full p (omega only (low_, lengths_)) in
+            let b = more.0 p in
+            let c = same_apart p gap differs in
+            omega only (a, b, c);
+        free = omega only (gap_once, gap_more, itself);
+        size = sym more.1 ∙ it.size ∙ sym lengths_;
+        shape = shape_left;
+        ascending = ascending;
+      }, refl)
+
+-- What is left has its items in place.
+mod _ {K V : Type 0} (items : List (K × V)) where
+  joined_filled : (side : Bool) (at : ℕ) (red : Bool) (x : K × V) (part : Tree (K × V) × Bool) (f : Tree (K × V))
+      → get_elem? items at ≡ Some x → Filled items part.0 → Filled items f → Filled items (joined side at red x part f).0
+  joined_filled side at red x part f here n other =
+      same_filled items (fork side at red x part.0 f) (joined side at red x part f).0
+        (sym (joined_cells at x side red part f)) (both side)
+    where
+      both : (side : Bool) → Filled items (fork side at red x part.0 f)
+      both false = (here, n, other)
+      both true = (here, other, n)
+
+  spliced_filled : (red : Bool) (c : Tree (K × V)) → Filled items c → Filled items (spliced red c).0
+  spliced_filled red c = same_filled items c (spliced red c).0 (sym (spliced_cells red c))
+
+  pub end_filled : (side : Bool) (t : Tree (K × V)) → Filled items t → Filled items (without_end side t).0
+  end_filled _ leaf it = it
+  end_filled false (node _ red _ leaf r) it = spliced_filled red r it.2
+  end_filled false (node at red x (node b color y l m) r) it =
+      joined_filled false at red x (without_end false (node b color y l m)) r it.0
+        (end_filled false (node b color y l m) it.1) it.2
+  end_filled true (node _ red _ l leaf) it = spliced_filled red l it.1
+  end_filled true (node at red x l (node b color y m r)) it =
+      joined_filled true at red x (without_end true (node b color y m r)) l it.0
+        (end_filled true (node b color y m r) it.2) it.1
+
+  pub end_there : (side : Bool) (t : Tree (K × V)) (other : K × V) → t ≢ leaf → Filled items t
+      → get_elem? items (end_place NIL side t) ≡ Some (end_item other side t)
+  end_there _ leaf _ filled _ = absurd (filled refl)
+  end_there false (node _ _ _ leaf _) _ _ it = it.0
+  end_there false (node _ _ x (node b color y l m) _) _ _ it = end_there false (node b color y l m) x (λ e. grind only e) it.1
+  end_there true (node _ _ _ _ leaf) _ _ it = it.0
+  end_there true (node _ _ x _ (node b color y m r)) _ _ it = end_there true (node b color y m r) x (λ e. grind only e) it.2
+
+  unhooked_filled : (red : Bool) (x : K × V) (l r : Tree (K × V)) → Filled items l → Filled items r
+      → Filled items (unhooked NIL red x l r).0
+  unhooked_filled red _ leaf r _ it = spliced_filled red r it
+  unhooked_filled red _ (node a c z l m) leaf it _ = spliced_filled red (node a c z l m) it
+  unhooked_filled red x (node a c z l m) (node b d y s r) one two =
+      let right = node b d y s r in
+      joined_filled true (end_place NIL false right) red (end_item x false right) (without_end false right) (node a c z l m)
+        (end_there false right x (λ e. grind only e) two) (end_filled false right two) one
+
+  pub cut_filled : (query : K → Ordering) (t : Tree (K × V)) → Filled items t → Filled items (cut NIL query t).0
+  cut_filled _ leaf it = it
+  cut_filled query (node at red x l r) it =
+      let less = joined_filled false at red x (cut NIL query l) r it.0 (cut_filled query l it.1) it.2 in
+      let greater = joined_filled true at red x (cut NIL query r) l it.0 (cut_filled query r it.2) it.1 in
+      let equal = unhooked_filled red x l r it.1 it.2 in
+      elim (query x.0) as (λ way.
+          let got : Tree (K × V) × Bool = elim way [
+              | Less ↦ joined false at red x (cut NIL query l) r
+              | Equal ↦ unhooked NIL red x l r
+              | Greater ↦ joined true at red x (cut NIL query r) l
+            ] in
+          Filled items got.0) [
+        | Less ↦ less
+        | Equal ↦ equal
+        | Greater ↦ greater
+      ]

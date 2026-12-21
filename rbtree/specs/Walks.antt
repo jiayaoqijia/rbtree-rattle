@@ -1,0 +1,123 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Walks through a tree, from either end. A walk keeps the places of the nodes that it passed on its way
+-- down and still has to give, the next one last.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice.Bound use Bound, Excluded, Included, Unbounded
+from Rattle.core.specs.Traits.Cmp use Greater, Less, Ordering
+from Rattle.rbtree.specs.Links use Linked, far_of, item_of, links, root_of, same
+from Rattle.rbtree.specs.Trees use Tree, height
+from Rattle.rbtree.types use nodes-Link, nodes-Node
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.List use [], List, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- The first list is nearer to the end that a walk starts from: the left if `side` is false, or the right.
+abbrev pub lay : {A : Type 0} → (side : Bool) → (near far : List A) → List A
+lay false near far = near ++ far
+lay true near far = far ++ near
+
+-- ---- Places, from the links alone
+
+-- The places below a place, in order.
+abbrev pub places_from : (fuel : ℕ) → List nodes-Link → (at : ℕ) → List ℕ
+places_from zero _ _ = []
+places_from (suc fuel) links at = elim (get_elem? links at) [
+  | none ↦ []
+  | some it ↦ places_from fuel links it.left ++ at ∷ places_from fuel links it.right
+]
+
+abbrev pub places_at : List nodes-Link → (at : ℕ) → List ℕ
+places_at links at = places_from (length links) links at
+
+-- A node, and what is below it on the far side.
+abbrev pub part_at : (side : Bool) → List nodes-Link → (at : ℕ) → List ℕ
+part_at side links at = elim (get_elem? links at) [
+  | none ↦ []
+  | some it ↦ lay side [ at ] (places_at links (far_of side it))
+]
+
+-- All that a walk still passes.
+abbrev pub ahead : (side : Bool) → List nodes-Link → (path : List ℕ) → List ℕ
+ahead _ _ [] = []
+ahead side links (at ∷ later) = lay side (ahead side links later) (part_at side links at)
+
+-- What two walks towards each other both still pass.
+abbrev pub places_between : List nodes-Link → (root : ℕ) → (front back : List ℕ) → List ℕ
+places_between links root front back =
+    let ahead_front = ahead false links front in
+    take (length ahead_front + length (ahead true links back) - length (places_at links root)) ahead_front
+
+-- A tree starts at this place.
+abbrev pub Stands : List nodes-Link → (at : ℕ) → Type 0
+Stands links at = (tree : Tree Unit) × Linked links tree × (at ≡ root_of tree) × (height tree ≤ length links)
+
+abbrev pub AllStand : List nodes-Link → List ℕ → Type 0
+AllStand _ [] = Unit
+AllStand links (at ∷ rest) = (at < length links) × Stands links at × AllStand links rest
+
+-- How often a place is in a list.
+abbrev pub times : ℕ → List ℕ → ℕ
+times _ [] = 0
+times p (q ∷ rest) = same p q + times p rest
+
+-- `pre` was given from the front, and `post` from the back. At the end, both walks are empty.
+abbrev pub Spans : (all ahead_front ahead_back : List ℕ) → Type 0
+Spans all ahead_front ahead_back =
+    (pre : List ℕ) × (rest : List ℕ) × (post : List ℕ)
+    × (rest ≢ []) × (all ≡ pre ++ (rest ++ post)) × (ahead_front ≡ rest ++ post) × (ahead_back ≡ pre ++ rest)
+
+pub record Walks (links : List nodes-Link) (root : ℕ) (front back : List ℕ) : Type 0 where
+  pub stands : Stands links root
+  pub once : (p : ℕ) → times p (places_at links root) ≤ 1
+  pub front_stands : AllStand links front
+  pub back_stands : AllStand links back
+  pub spans : ((front ≡ []) × (back ≡ [])) ⊎ Spans (places_at links root) (ahead false links front) (ahead true links back)
+
+mod _ {K V : Type 0} where
+  -- The pairs at these places.
+  abbrev pub pairs_at : List (nodes-Node K V) → List ℕ → List (K × V)
+  pairs_at _ [] = []
+  pairs_at nodes (p ∷ rest) = elim (get_elem? nodes p) [
+    | none ↦ pairs_at nodes rest
+    | some it ↦ item_of it ∷ pairs_at nodes rest
+  ]
+
+  abbrev pub between : List (nodes-Node K V) → (root : ℕ) → (front back : List ℕ) → List (K × V)
+  between nodes root front back = pairs_at nodes (places_between (links nodes) root front back)
+
+-- ---- Ranges of keys
+
+abbrev pub is_less : Ordering → Bool
+is_less Less = true
+is_less _ = false
+
+abbrev pub is_at_most : Ordering → Bool
+is_at_most Greater = false
+is_at_most _ = true
+
+-- Whether a key isn't before the start of a range, or, if `side` is true, isn't after its end.
+abbrev pub reaches : {K : Type 0} → (cmp : K → K → Ordering) → (side : Bool) → Bound K → K → Bool
+reaches cmp false (Included start) key = is_at_most (cmp start key)
+reaches cmp false (Excluded start) key = is_less (cmp start key)
+reaches cmp true (Included end) key = is_at_most (cmp key end)
+reaches cmp true (Excluded end) key = is_less (cmp key end)
+reaches _ _ Unbounded _ = true
+
+-- Those that pass a test, in order.
+abbrev pub kept : {A : Type 0} → (A → Bool) → List A → List A
+kept _ [] = []
+kept test (x ∷ rest) = cond (test x) (x ∷ kept test rest) (kept test rest)
+
+-- The pairs whose keys are in a range.
+abbrev pub in_range : {K V : Type 0} → (cmp : K → K → Ordering) → (start end : Bound K) → List (K × V) → List (K × V)
+in_range cmp start end list = kept (λ pair. reaches cmp true end pair.0) (kept (λ pair. reaches cmp false start pair.0) list)
+
+-- The same for a place, by the key that is there.
+abbrev pub reached : {K V : Type 0} → (cmp : K → K → Ordering) → (side : Bool) → Bound K → List (nodes-Node K V) → ℕ → Bool
+reached cmp side end nodes p = elim (get_elem? nodes p) [ none ↦ false | some it ↦ reaches cmp side end it.key ]

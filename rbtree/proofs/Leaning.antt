@@ -1,0 +1,359 @@
+-- Copyright 2026 The rbtree-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- After a removal: the repair of links is the repair of the tree.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, cond, false, length, not, refl, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same
+from native.List use get_elem?, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.rbtree.types use NIL, nodes-Link
+from Rattle.rbtree.specs.Links use
+    Leaves, Linked, Once, arm, dyed, lean, lean_black, link_at, links, root_of, same, uses
+from Rattle.rbtree.specs.Trees use Tree, blackened, far, fork, is_red, leaf, leaned, leaned_black, leaned_in, near, node
+from Rattle.rbtree.crate.proofs.Fixing use
+    three, three_first, three_linked, three_other, three_second, three_third, two, two_first, two_linked, two_other,
+    two_second
+from Rattle.rbtree.crate.proofs.Mending use
+    apart, as_fork, fork_linked, kept_linked, lean_dyes, lean_leaf, lean_rolls, lean_shortens, lean_stays,
+    lean_turns_twice, linked_fork, no_nil, reads, reads_fork, reads_red, root_fork, same_itself, set_linked, uses_fork
+from Rattle.rbtree.crate.proofs.Shapes use leaned_black_cells, same_uses
+
+mod _ {A : Type 0} where
+  pub leaves_at : {t : Tree A} {old : List nodes-Link} {got other : List nodes-Link × ℕ × Bool} {want : Tree A × Bool}
+      → got ≡ other
+      → Leaves t old other want
+      → Leaves t old got want
+  leaves_at {t} {old} {want = want} is it = subst (λ it. Leaves t old it want) (sym is) it
+
+mod _ {A : Type 0} (links : List nodes-Link) (side : Bool) (at : ℕ) (red : Bool) (x : A) (b : ℕ) (y : A) where
+  -- `s` is short, and `color` is that of the other child.
+  abbrev Before : (color : Bool) (s inner outer : Tree A) → Tree A
+  Before color s inner outer = fork side at red x s (fork side b color y inner outer)
+
+  parts : (color : Bool) (s inner outer : Tree A) (p : ℕ)
+      → uses p (Before color s inner outer) ≡ same p at + (uses p s + (same p b + (uses p inner + uses p outer)))
+  parts color s inner outer p =
+      uses_fork side p at red x s (fork side b color y inner outer)
+      ∙ ap (λ it. same p at + (uses p s + it)) (uses_fork side p b color y inner outer)
+
+  mod _ (color : Bool) (s inner outer : Tree A) (linked : Linked links (Before color s inner outer))
+      (once : Once (Before color s inner outer)) where
+    abbrev top : (get_elem? links at ≡ Some (arm side red (root_of s) (root_of (fork side b color y inner outer))))
+        × Linked links s × Linked links (fork side b color y inner outer)
+    top = linked_fork links side at red x s (fork side b color y inner outer) linked
+
+    abbrev below : (get_elem? links b ≡ Some (arm side color (root_of inner) (root_of outer)))
+        × Linked links inner × Linked links outer
+    below = linked_fork links side b color y inner outer top.2
+
+    abbrev at_top : link_at links at ≡ arm side red (root_of s) b
+    at_top =
+        reads_fork links side at red x s (fork side b color y inner outer) linked
+        ∙ ap (arm side red (root_of s)) (root_fork side b color y inner outer)
+
+    abbrev at_b : link_at links b ≡ arm side color (root_of inner) (root_of outer)
+    at_b = reads_fork links side b color y inner outer top.2
+
+    abbrev total : (p : ℕ) → same p at + (uses p s + (same p b + (uses p inner + uses p outer))) ≤ 1
+    total p = subst (λ it. it ≤ 1) (parts color s inner outer p) (once p)
+
+    abbrev none_left : (p : ℕ) → uses p (Before color s inner outer) ≡ 0
+        → same p at + (uses p s + (same p b + (uses p inner + uses p outer))) ≡ 0
+    none_left p none = sym (parts color s inner outer p) ∙ none
+
+  leaned_dyes : (s inner l r : Tree A) (o : ℕ) (w : A)
+      → Linked links (Before false s inner (node o true w l r))
+      → Once (Before false s inner (node o true w l r))
+      → Leaves (Before false s inner (node o true w l r)) links (lean_black side links at)
+          (fork side b red y (fork side at false x s inner) (node o false w l r), false)
+  leaned_dyes s inner l r o w linked once =
+      let outer = node o true w l r in
+      let (here, on_s, on_b) = top false s inner outer linked once in
+      let (here_b, on_inner, on_outer) = below false s inner outer linked once in
+      let u = arm side false (root_of s) (root_of inner) in
+      let v : nodes-Link = record { left = root_of l; right = root_of r; red = false } in
+      let z = arm side red at o in
+      let tot = total false s inner outer linked once in
+      let ta = tot at in let tb = tot b in let to = tot o in
+      let sa = same_itself at in let sb = same_itself b in let so = same_itself o in
+      let at_o : at ≢ o = apart at o (omega only (sa, ta)) in
+      let at_b_ : at ≢ b = apart at b (omega only (sa, ta)) in
+      let o_b : o ≢ b = apart o b (omega only (so, to)) in
+      let new = three links at o u v b z in
+      let stays : (t : Tree A) → Linked links t → uses at t ≡ 0 → uses o t ≡ 0 → uses b t ≡ 0 → Linked new t =
+        three_linked links at o u v b z in
+      let low : Linked new (fork side at false x s inner) =
+        fork_linked new side at false x s inner (three_first links at o u v b z (at_bound links at here) at_o at_b_)
+          (stays s on_s (omega only (sa, ta)) (omega only (so, to)) (omega only (sb, tb)))
+          (stays inner on_inner (omega only (sa, ta)) (omega only (so, to)) (omega only (sb, tb))) in
+      let beside : Linked new (node o false w l r) =
+        (three_second links at o u v b z (at_bound links o on_outer.0) o_b,
+          stays l on_outer.1 (omega only (sa, ta)) (omega only (so, to)) (omega only (sb, tb)),
+          stays r on_outer.2 (omega only (sa, ta)) (omega only (so, to)) (omega only (sb, tb))) in
+      leaves_at
+        (lean_dyes links at (root_of s) b o (root_of inner) red side (at_top false s inner outer linked once)
+            (at_b false s inner outer linked once) (reads_red links outer on_outer)
+          ∙ ap (λ e. (set (set (set links at u) o (dyed false e)) b z, b, false)) (reads links outer on_outer))
+        (record {
+          becomes = record {
+            linked = fork_linked new side b red y (fork side at false x s inner) (node o false w l r)
+                (three_third links at o u v b z (at_bound links b here_b)
+                  ∙ ap (λ e. Some (arm side red e o)) (sym (root_fork side at false x s inner))) low beside;
+            starts = sym (root_fork side b red y (fork side at false x s inner) (node o false w l r));
+            kept = λ k none.
+                let no = none_left false s inner outer linked once k none in
+                three_other links at o u v b z k (apart k at (omega only no)) (apart k o (omega only no))
+                  (apart k b (omega only no));
+          };
+          shortens = refl;
+        })
+
+  leaned_twice : (s m n outer : Tree A) (c : ℕ) (z : A)
+      → Linked links (Before false s (fork side c true z m n) outer)
+      → Once (Before false s (fork side c true z m n) outer)
+      → is_red outer ≡ false
+      → Leaves (Before false s (fork side c true z m n) outer) links (lean_black side links at)
+          (fork side c red z (fork side at false x s m) (fork side b false y n outer), false)
+  leaned_twice s m n outer c z linked once black =
+      let inner = fork side c true z m n in
+      let (here, on_s, on_b) = top false s inner outer linked once in
+      let (here_b, on_inner, on_outer) = below false s inner outer linked once in
+      let (here_c, on_m, on_n) = linked_fork links side c true z m n on_inner in
+      let root_c : root_of inner ≡ c = root_fork side c true z m n in
+      let u = arm side false (root_of s) (root_of m) in
+      let v = arm side false (root_of n) (root_of outer) in
+      let w = arm side red at b in
+      let used : (p : ℕ) → uses p inner ≡ same p c + (uses p m + uses p n) = λ p. uses_fork side p c true z m n in
+      let tot = total false s inner outer linked once in
+      let ta = tot at in let tb = tot b in let tc = tot c in
+      let ua = used at in let ub = used b in let uc = used c in
+      let sa = same_itself at in let sb = same_itself b in let sc = same_itself c in
+      let at_b_ : at ≢ b = apart at b (omega only (sa, ta)) in
+      let at_c : at ≢ c = apart at c (omega only (sa, ta, ua)) in
+      let b_c : b ≢ c = apart b c (omega only (sb, tb, ub)) in
+      let new = three links at b u v c w in
+      let stays : (t : Tree A) → Linked links t → uses at t ≡ 0 → uses b t ≡ 0 → uses c t ≡ 0 → Linked new t =
+        three_linked links at b u v c w in
+      let one : Linked new (fork side at false x s m) =
+        fork_linked new side at false x s m (three_first links at b u v c w (at_bound links at here) at_b_ at_c)
+          (stays s on_s (omega only (sa, ta)) (omega only (sb, tb)) (omega only (sc, tc, uc)))
+          (stays m on_m (omega only (sa, ta, ua)) (omega only (sb, tb, ub)) (omega only (sc, tc, uc))) in
+      let other : Linked new (fork side b false y n outer) =
+        fork_linked new side b false y n outer (three_second links at b u v c w (at_bound links b here_b) b_c)
+          (stays n on_n (omega only (sa, ta, ua)) (omega only (sb, tb, ub)) (omega only (sc, tc, uc)))
+          (stays outer on_outer (omega only (sa, ta)) (omega only (sb, tb)) (omega only (sc, tc, uc))) in
+      leaves_at
+        (lean_turns_twice links at (root_of s) b (root_of outer) c red side (root_of m) (root_of n)
+          (at_top false s inner outer linked once)
+          (at_b false s inner outer linked once ∙ ap (λ e. arm side false e (root_of outer)) root_c)
+          (reads_red links outer on_outer ∙ black) (reads_fork links side c true z m n on_inner))
+        (record {
+          becomes = record {
+            linked = fork_linked new side c red z (fork side at false x s m) (fork side b false y n outer)
+                (three_third links at b u v c w (at_bound links c here_c)
+                  ∙ ap (λ e. Some (arm side red e b)) (sym (root_fork side at false x s m))
+                  ∙ ap (λ e. Some (arm side red (root_of (fork side at false x s m)) e))
+                      (sym (root_fork side b false y n outer))) one other;
+            starts = sym (root_fork side c red z (fork side at false x s m) (fork side b false y n outer));
+            kept = λ k none.
+                let no = none_left false s inner outer linked once k none in
+                let uk = used k in
+                three_other links at b u v c w k (apart k at (omega only no)) (apart k b (omega only no))
+                  (apart k c (omega only (no, uk)));
+          };
+          shortens = refl;
+        })
+
+  leaned_shortens : (s inner outer : Tree A)
+      → Linked links (Before false s inner outer)
+      → Once (Before false s inner outer)
+      → is_red outer ≡ false
+      → is_red inner ≡ false
+      → Leaves (Before false s inner outer) links (lean_black side links at)
+          (fork side at false x s (fork side b true y inner outer), not red)
+  leaned_shortens s inner outer linked once black_outer black_inner =
+      let (here, on_s, on_b) = top false s inner outer linked once in
+      let (here_b, on_inner, on_outer) = below false s inner outer linked once in
+      let u = arm side true (root_of inner) (root_of outer) in
+      let v = arm side false (root_of s) b in
+      let tot = total false s inner outer linked once in
+      let ta = tot at in let tb = tot b in
+      let sa = same_itself at in let sb = same_itself b in
+      let differ : b ≢ at = apart b at (omega only (sb, tb)) in
+      let new = two links b at u v in
+      let stays : (t : Tree A) → Linked links t → uses b t ≡ 0 → uses at t ≡ 0 → Linked new t =
+        two_linked links b at u v in
+      let there : b ≢ NIL = λ e. let none : Some _ ≡ None = sym here_b ∙ ap (get_elem? links) e ∙ no_nil links s on_s in
+        grind only none in
+      let low : Linked new (fork side b true y inner outer) =
+        fork_linked new side b true y inner outer (two_first links b at u v (at_bound links b here_b) differ)
+          (stays inner on_inner (omega only (sb, tb)) (omega only (sa, ta)))
+          (stays outer on_outer (omega only (sb, tb)) (omega only (sa, ta))) in
+      leaves_at
+        (lean_shortens links at (root_of s) b (root_of outer) (root_of inner) red side
+          (at_top false s inner outer linked once) (at_b false s inner outer linked once)
+          (reads_red links outer on_outer ∙ black_outer) (reads_red links inner on_inner ∙ black_inner) there)
+        (record {
+          becomes = record {
+            linked = fork_linked new side at false x s (fork side b true y inner outer)
+                (two_second links b at u v (at_bound links at here)
+                  ∙ ap (λ e. Some (arm side false (root_of s) e)) (sym (root_fork side b true y inner outer)))
+                (stays s on_s (omega only (sb, tb)) (omega only (sa, ta))) low;
+            starts = sym (root_fork side at false x s (fork side b true y inner outer));
+            kept = λ k none.
+                let no = none_left false s inner outer linked once k none in
+                two_other links b at u v k (apart k b (omega only no)) (apart k at (omega only no));
+          };
+          shortens = refl;
+        })
+
+  -- The other child is black.
+  leaned_in_is : (s inner outer : Tree A) → Linked links (Before false s inner outer) → Once (Before false s inner outer)
+      → is_red outer ≡ false
+      → Leaves (Before false s inner outer) links (lean_black side links at) (leaned_in side at red x s b y inner outer)
+  leaned_in_is s leaf outer linked once black = leaned_shortens s leaf outer linked once black refl
+  leaned_in_is s (node c false z l r) outer linked once black =
+      leaned_shortens s (node c false z l r) outer linked once black refl
+  leaned_in_is s (node c true z l r) outer linked once black =
+      let inner = node c true z l r in
+      let whole = as_fork side c true z l r in
+      subst
+        (λ it. Leaves (Before false s it outer) links (lean_black side links at)
+          (fork side c red z (fork side at false x s (near side inner)) (fork side b false y (far side inner) outer), false))
+        (sym whole)
+        (leaned_twice s (near side inner) (far side inner) outer c z
+          (subst (λ it. Linked links (Before false s it outer)) whole linked)
+          (subst (λ it. Once (Before false s it outer)) whole once) black)
+
+  leaned_other : (s inner outer : Tree A) → Linked links (Before false s inner outer) → Once (Before false s inner outer)
+      → Leaves (Before false s inner outer) links (lean_black side links at)
+          (cond (is_red outer) (fork side b red y (fork side at false x s inner) (blackened outer), false)
+            (leaned_in side at red x s b y inner outer))
+  leaned_other s inner leaf linked once = leaned_in_is s inner leaf linked once refl
+  leaned_other s inner (node o false w l r) linked once = leaned_in_is s inner (node o false w l r) linked once refl
+  leaned_other s inner (node o true w l r) linked once = leaned_dyes s inner l r o w linked once
+
+mod _ {A : Type 0} (side : Bool) (at : ℕ) (x : A) where
+  black_becomes : (links : List nodes-Link) (red : Bool) (s other : Tree A)
+      → is_red other ≡ false
+      → Linked links (fork side at red x s other)
+      → Once (fork side at red x s other)
+      → Leaves (fork side at red x s other) links (lean_black side links at) (leaned_black side at red x s other)
+  black_becomes links red s leaf _ linked once =
+      leaves_at
+        (lean_leaf links at (root_of s) NIL side red (reads_fork links side at red x s leaf linked)
+          (reads {A = A} links leaf (linked_fork links side at red x s leaf linked).2))
+        (record {
+          becomes = record {
+            linked = linked;
+            starts = sym (root_fork side at red x s leaf);
+            kept = λ _ _. refl;
+          };
+          shortens = refl;
+        })
+  black_becomes links red s (node b true y l r) black _ _ = absurd (grind only black)
+  black_becomes links red s (node b false y l r) _ linked once =
+      let other = node b false y l r in
+      let whole = as_fork side b false y l r in
+      subst
+        (λ it. Leaves (fork side at red x s it) links (lean_black side links at)
+          (cond (is_red (far side other))
+            (fork side b red y (fork side at false x s (near side other)) (blackened (far side other)), false)
+            (leaned_in side at red x s b y (near side other) (far side other))))
+        (sym whole)
+        (leaned_other links side at red x b y s (near side other) (far side other)
+          (subst (λ it. Linked links (fork side at red x s it)) whole linked)
+          (subst (λ it. Once (fork side at red x s it)) whole once))
+
+  -- The other child is red, so its near child is black.
+  rolls : (links : List nodes-Link) (red : Bool) (b : ℕ) (y : A) (s inner outer : Tree A)
+      → is_red inner ≡ false
+      → Linked links (fork side at red x s (fork side b true y inner outer))
+      → Once (fork side at red x s (fork side b true y inner outer))
+      → Leaves (fork side at red x s (fork side b true y inner outer)) links (lean side links at)
+          (fork side b false y (leaned_black side at true x s inner).0 outer, (leaned_black side at true x s inner).1)
+  rolls links red b y s inner outer black linked once =
+      let whole = fork side at red x s (fork side b true y inner outer) in
+      let low = fork side at true x s inner in
+      let (here, on_s, on_b) = top links side at red x b y true s inner outer linked once in
+      let (here_b, on_inner, on_outer) = below links side at red x b y true s inner outer linked once in
+      let total = total links side at red x b y true s inner outer linked once in
+      let u = arm side true (root_of s) (root_of inner) in
+      let one = set links at u in
+      let ta = total at in let tb = total b in
+      let sa = same_itself at in let sb = same_itself b in
+      let b_at : b ≢ at = apart b at (omega only (sb, tb)) in
+      let used : (p : ℕ) → uses p low ≡ same p at + (uses p s + uses p inner) = λ p. uses_fork side p at true x s inner in
+      let on_low : Linked one low =
+        fork_linked one side at true x s inner (at_set_same links at u (at_bound links at here))
+          (set_linked links at u s on_s (omega only (sa, ta))) (set_linked links at u inner on_inner (omega only (sa, ta))) in
+      let once_low : Once low = λ p. let t = total p in let e = used p in omega only (t, e) in
+      let after = black_becomes one true s inner black on_low once_low in
+      let two = lean_black side one at in
+      let three = set two.0 b (arm side false two.1 (root_of outer)) in
+      let new_low = (leaned_black side at true x s inner).0 in
+      let ub = used b in
+      let still_b : get_elem? two.0 b ≡ get_elem? links b =
+        after.becomes.kept b (omega only (sb, tb, ub)) ∙ at_set_other links at b u b_at in
+      let in_b : b < length two.0 = at_bound two.0 b (still_b ∙ here_b) in
+      let outer_after : Linked two.0 outer =
+        kept_linked low outer one two.0 after.becomes.kept (no_nil two.0 new_low after.becomes.linked)
+          (λ p. let t = total p in let e = used p in omega only (t, e))
+          (set_linked links at u outer on_outer (omega only (sa, ta))) in
+      let new = root_of new_low in
+      let is_new : two.1 ≡ new = after.becomes.starts in
+      let new_uses : (p : ℕ) → uses p new_low ≡ uses p low =
+        same_uses new_low low (leaned_black_cells at x side true s inner) in
+      let no_b : uses b new_low ≡ 0 = let e = new_uses b in omega only (e, sb, tb, ub) in
+      let v = arm side false two.1 (root_of outer) in
+      leaves_at
+        (lean_rolls links at (root_of s) b (root_of outer) (root_of inner) red side
+          (at_top links side at red x b y true s inner outer linked once)
+          (at_b links side at red x b y true s inner outer linked once))
+        (record {
+          becomes = record {
+            linked = fork_linked three side b false y new_low outer
+                (at_set_same two.0 b v in_b ∙ ap (λ e. Some (arm side false e (root_of outer))) is_new)
+                (set_linked two.0 b v new_low after.becomes.linked no_b)
+                (set_linked two.0 b v outer outer_after (omega only (sb, tb)));
+            starts = sym (root_fork side b false y new_low outer);
+            kept = λ k none.
+                let no = none_left links side at red x b y true s inner outer linked once k none in
+                let e = used k in
+                at_set_other two.0 b k v (apart k b (omega only no))
+                ∙ after.becomes.kept k (omega only (no, e))
+                ∙ at_set_other links at k u (apart k at (omega only no));
+          };
+          shortens = after.shortens;
+        })
+
+  -- The repair of the links is the repair of the tree. A red child of the red child would break the shape.
+  pub lean_becomes : (links : List nodes-Link) (red : Bool) (s other : Tree A)
+      → (is_red other ≡ true → is_red (near side other) ≡ false)
+      → Linked links (fork side at red x s other)
+      → Once (fork side at red x s other)
+      → Leaves (fork side at red x s other) links (lean side links at) (leaned side at red x s other)
+  lean_becomes links red s leaf _ linked once =
+      leaves_at
+        (lean_stays links at (root_of s) NIL NIL NIL red side (reads_fork links side at red x s leaf linked)
+          (reads_red {A = A} links leaf (linked_fork links side at red x s leaf linked).2))
+        (black_becomes links red s leaf refl linked once)
+  lean_becomes links red s (node b false y l r) _ linked once =
+      let other = node b false y l r in
+      leaves_at
+        (lean_stays links at (root_of s) b NIL NIL red side (reads_fork links side at red x s other linked)
+          (reads_red links other (linked_fork links side at red x s other linked).2))
+        (black_becomes links red s other refl linked once)
+  lean_becomes links red s (node b true y l r) calm linked once =
+      let other = node b true y l r in
+      let whole = as_fork side b true y l r in
+      subst
+        (λ it. Leaves (fork side at red x s it) links (lean side links at)
+          (fork side b false y (leaned_black side at true x s (near side other)).0 (far side other),
+            (leaned_black side at true x s (near side other)).1))
+        (sym whole)
+        (rolls links red b y s (near side other) (far side other) (calm refl)
+          (subst (λ it. Linked links (fork side at red x s it)) whole linked)
+          (subst (λ it. Once (fork side at red x s it)) whole once))

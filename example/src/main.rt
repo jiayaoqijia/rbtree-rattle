@@ -1,0 +1,63 @@
+// Copyright 2026 The rbtree-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keeps the best score of each player, and proves that no score gets worse and that others stay as they are.
+
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from Rattle.rbtree.specs use found, value_of };
+
+use rbtree::RBTree;
+use std::ops::Bound::{Excluded, Included, Unbounded};
+
+/// Notes a score, if it is better than the player's best one.
+#[total]
+pub fn note(best: &mut RBTree<u32, u64>, player: u32, score: u64)
+    ensures better {
+        (points : ℕ) × (value_of (found (nat_cmp player) best.new) ≡ Some points) × (score ≤ points)
+        × ((old : ℕ) → value_of (found (nat_cmp player) best.old) ≡ Some old → old ≤ points)
+    }
+    ensures others { (other : ℕ) → other ≢ player → found (nat_cmp other) best.new ≡ found (nat_cmp other) best.old }
+{
+    if let Some(points) = best.get(&player) {
+        if *points >= score {
+            return;
+        }
+    }
+    best.insert(player, score);
+}
+
+#[unconfined]
+fn main() {
+    let mut prices = RBTree::new();
+    prices.insert("pear", 4);
+    prices.insert("apple", 3);
+    prices.insert("cherry", 9);
+    assert!(prices.insert("apple", 5) == Some(3));
+    assert!(prices.get("apple") == Some(&5));
+    assert!(prices.first_key_value() == Some((&"apple", &5)));
+
+    // The pairs come in the order of their keys, from either end.
+    for (name, price) in &prices {
+        println!("{name}: {price}");
+    }
+    assert!(prices.pop_last() == Some(("pear", 4)));
+    assert!(prices.remove("pear") == None);
+
+    let mut squares = RBTree::new();
+    for i in 0..1000u64 {
+        squares.insert(i * i, i);
+    }
+    let mut between = squares.range((Included(&100), Excluded(&170)));
+    assert!(between.next() == Some((&100, &10)));
+    assert!(between.next_back() == Some((&169, &13)));
+    assert!(squares.range((Unbounded, Excluded(&0))).next() == None);
+    // With 1,000 pairs, no search looks at more than 19 keys.
+    assert!(squares.comparisons(&250000) <= 19);
+
+    let mut best = RBTree::new();
+    note(&mut best, 7, 120);
+    note(&mut best, 7, 90);
+    note(&mut best, 3, 50);
+    assert!(best.get(&7) == Some(&120));
+    assert!(best.len() == 2);
+}

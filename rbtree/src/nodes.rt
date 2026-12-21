@@ -1,0 +1,217 @@
+// Copyright 2026 The rbtree-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The nodes, and how a tree gets its shape back after a change below one of them.
+//!
+//! No function here looks at a key or a value. `specs/Links.antt` says what each does to the links.
+//! `side` is `false` if the change was on the left, and `true` if it was on the right. The near child
+//! is the one on that side.
+
+ghost { from native.List use set };
+
+use crate::NIL;
+
+/// The places of the children, or `NIL`, and the colour.
+#[derive(Clone, Copy)]
+pub(crate) struct Link {
+    pub(crate) left: usize,
+    pub(crate) right: usize,
+    pub(crate) red: bool,
+}
+
+#[derive(Drop)]
+pub(crate) struct Node<K, V> {
+    pub(crate) key: K,
+    pub(crate) value: V,
+    pub(crate) link: Link,
+}
+
+impl Link {
+    #[inline(always)]
+    pub(crate) fn arm(side: bool, red: bool, near: usize, far: usize) -> Link
+        ensures { result ≡ specs.arm side red near far }
+    {
+        if side { Link { left: far, right: near, red } } else { Link { left: near, right: far, red } }
+    }
+
+    #[inline(always)]
+    pub(crate) fn near(self, side: bool) -> usize
+        ensures { result ≡ specs.near_of side self }
+    {
+        if side { self.right } else { self.left }
+    }
+
+    #[inline(always)]
+    pub(crate) fn far(self, side: bool) -> usize
+        ensures { result ≡ specs.far_of side self }
+    {
+        if side { self.left } else { self.right }
+    }
+
+    #[inline(always)]
+    fn dyed(self, red: bool) -> Link
+        ensures { result ≡ specs.dyed red self }
+    {
+        Link { left: self.left, right: self.right, red }
+    }
+}
+
+/// The links of a node. A place with no node reads as a black leaf.
+#[inline(always)]
+pub(crate) fn link<K, V>(nodes: &[Node<K, V>], at: usize) -> Link
+    ensures { result ≡ specs.link_at (specs.links nodes.now) at }
+{
+    match nodes.get(at) {
+        Some(node) => node.link,
+        None => Link { left: NIL, right: NIL, red: false },
+    }
+}
+
+/// A place with no node stays without one.
+#[inline(always)]
+pub(crate) fn put<K, V>(nodes: &mut [Node<K, V>], at: usize, link: Link)
+    ensures links { specs.links nodes.new ≡ set (specs.links nodes.old) at link }
+    ensures items { specs.items nodes.new ≡ specs.items nodes.old }
+{
+    if at < nodes.len() {
+        nodes[at].link = link;
+    }
+}
+
+/// Repairs `at` after an insertion on one side, below which a red node may have a red child. It
+/// returns the new root of this part.
+#[inline(always)]
+pub(crate) fn fix<K, V>(nodes: &mut [Node<K, V>], at: usize, side: bool) -> usize
+    ensures { (specs.links nodes.new, result) ≡ specs.fix side (specs.links nodes.old) at }
+    ensures items { specs.items nodes.new ≡ specs.items nodes.old }
+{
+    let top = link(nodes, at);
+    let b = top.near(side);
+    let below = link(nodes, b);
+    if top.red || !below.red {
+        return at;
+    }
+    let (outer, c) = (below.near(side), below.far(side));
+    let inner = link(nodes, c);
+    if !(inner.red || link(nodes, outer).red) {
+        return at;
+    }
+    let other = top.far(side);
+    let beside = link(nodes, other);
+    if beside.red {
+        put(nodes, b, below.dyed(false));
+        put(nodes, other, beside.dyed(false));
+        put(nodes, at, top.dyed(true));
+        return at;
+    }
+    if inner.red {
+        put(nodes, b, Link::arm(side, true, outer, inner.near(side)));
+        put(nodes, at, Link::arm(side, true, inner.far(side), other));
+        put(nodes, c, Link::arm(side, false, b, at));
+        return c;
+    }
+    put(nodes, at, Link::arm(side, true, c, other));
+    put(nodes, b, Link::arm(side, false, outer, at));
+    b
+}
+
+/// The new root of a part of the tree, and whether its paths have one black node less than before.
+#[derive(Clone, Copy)]
+pub(crate) struct Part {
+    pub(crate) root: usize,
+    pub(crate) short: bool,
+}
+
+/// Repairs `at` after a removal on one side, which is short. The other child is black.
+#[inline(always)]
+fn lean_black<K, V>(nodes: &mut [Node<K, V>], at: usize, side: bool) -> Part
+    ensures { (specs.links nodes.new, result.root, result.short) ≡ specs.lean_black side (specs.links nodes.old) at }
+    ensures items { specs.items nodes.new ≡ specs.items nodes.old }
+{
+    let top = link(nodes, at);
+    let (short, b) = (top.near(side), top.far(side));
+    let other = link(nodes, b);
+    let (c, outer) = (other.near(side), other.far(side));
+    let beyond = link(nodes, outer);
+    if beyond.red {
+        put(nodes, at, Link::arm(side, false, short, c));
+        put(nodes, outer, beyond.dyed(false));
+        put(nodes, b, Link::arm(side, top.red, at, outer));
+        return Part { root: b, short: false };
+    }
+    let inner = link(nodes, c);
+    if inner.red {
+        put(nodes, at, Link::arm(side, false, short, inner.near(side)));
+        put(nodes, b, Link::arm(side, false, inner.far(side), outer));
+        put(nodes, c, Link::arm(side, top.red, at, b));
+        return Part { root: c, short: false };
+    }
+    if b == NIL {
+        return Part { root: at, short: false };
+    }
+    put(nodes, b, other.dyed(true));
+    put(nodes, at, top.dyed(false));
+    Part { root: at, short: !top.red }
+}
+
+/// Repairs `at` after a removal on one side, which is short.
+pub(crate) fn lean<K, V>(nodes: &mut [Node<K, V>], at: usize, side: bool) -> Part
+    ensures { (specs.links nodes.new, result.root, result.short) ≡ specs.lean side (specs.links nodes.old) at }
+    ensures items { specs.items nodes.new ≡ specs.items nodes.old }
+{
+    let top = link(nodes, at);
+    let b = top.far(side);
+    let other = link(nodes, b);
+    if !other.red {
+        return lean_black(nodes, at, side);
+    }
+    put(nodes, at, Link::arm(side, true, top.near(side), other.near(side)));
+    let below = lean_black(nodes, at, side);
+    put(nodes, b, Link::arm(side, false, below.root, other.far(side)));
+    Part { root: b, short: below.short }
+}
+
+/// What a part is after its root went, which had this colour and only this child.
+#[inline(always)]
+pub(crate) fn splice<K, V>(nodes: &mut [Node<K, V>], red: bool, child: usize) -> Part
+    ensures { (specs.links nodes.new, result.root, result.short) ≡ specs.splice (specs.links nodes.old) red child }
+    ensures items { specs.items nodes.new ≡ specs.items nodes.old }
+{
+    if red {
+        return Part { root: child, short: false };
+    }
+    let below = link(nodes, child);
+    if below.red {
+        put(nodes, child, below.dyed(false));
+        return Part { root: child, short: false };
+    }
+    Part { root: child, short: true }
+}
+
+/// Gives a node its links, and repairs it if the near child is short.
+#[inline(always)]
+pub(crate) fn join<K, V>(nodes: &mut [Node<K, V>], at: usize, side: bool, red: bool, near: Part, far: usize) -> Part
+    ensures {
+        (specs.links nodes.new, result.root, result.short)
+        ≡ specs.join side (specs.links nodes.old) at red near.root near.short far
+    }
+    ensures items { specs.items nodes.new ≡ specs.items nodes.old }
+{
+    put(nodes, at, Link::arm(side, red, near.root, far));
+    if near.short {
+        return lean(nodes, at, side);
+    }
+    Part { root: at, short: false }
+}
+
+/// Makes a root black.
+#[inline(always)]
+pub(crate) fn blacken<K, V>(nodes: &mut [Node<K, V>], root: usize)
+    ensures {
+        specs.links nodes.new ≡ set (specs.links nodes.old) root (specs.dyed false (specs.link_at (specs.links nodes.old) root))
+    }
+    ensures items { specs.items nodes.new ≡ specs.items nodes.old }
+{
+    let top = link(nodes, root);
+    put(nodes, root, top.dyed(false));
+}
