@@ -22,9 +22,9 @@ sequence of calls. A contract sees a map as the list of its pairs, in the order 
 This is `Sound` in [`rbtree/specs/Lib.antt`](rbtree/specs/Lib.antt). The type carries it, so a method that broke it
 wouldn't build.
 
-**A search is short.** With `n` pairs, a search looks at no more than 2 log₂(n + 1) keys. `comparisons` returns the
-number for a key, and its contract says this. `get` and the other look-ups call the same function, but their own
-contracts don't repeat it.
+**The search counter is bounded.** For `n` pairs, `comparisons` returns a number `k` satisfying
+`2 ^ k ≤ (n + 1) * (n + 1)`. The helper `find` bounds its counter by the height of the tree.
+The code increments it once per visited node. The contract does not equate the counter with a trace of comparisons.
 
 **The methods never panic, and always end.** The proof assumes the same of your own code that they call: the `cmp` and
 `borrow` of your keys, and the destructors of your keys and values. Running out of memory or stack isn't a panic, and
@@ -44,11 +44,11 @@ A program of yours that uses the map needs its own build, and gets its own proof
 
 | Question | What there is instead |
 |:--|:--|
-| How long does a call take? | [Benchmarks](README.md#benchmarks), and a proved limit on the keys that a search looks at |
+| How long does a call take? | [Benchmarks](README.md#benchmarks), and a proved bound on the counter |
 | How many steps do `insert` and `remove` take? | Nothing. They go down one path and back up, but no contract says so |
 | How much memory does it use? No method makes the vector smaller | Nothing |
 | Are pairs dropped as soon as they go, and once? | A test counts the drops of `Rc`s |
-| Does it behave as `BTreeMap` does? | 278,629 calls give the same answers and leave the same pairs. The contracts say nothing of `BTreeMap` |
+| Does it behave as `BTreeMap` does? | Replay covers 278,629 operations. The oracle supplies empty results for 11,644 invalid ranges |
 | Do `root_place` and `node_at` show the tree as it is? | Their contracts promise nothing. The tests use them |
 | Can a program run out of memory or stack? | Nothing. Either one ends the program, and the theorem allows that |
 
@@ -68,7 +68,7 @@ A program of yours that uses the map needs its own build, and gets its own proof
 
 - Rattle is a research preview. Its authors list known holes, such as stale proof caches, and expect more.
 - The proofs were checked with commit `3237c1496` of Rattle only, and on one kind of machine.
-- The last check was of a fresh clone, but with Bazel's disk cache from earlier builds.
+- Bazel can reuse earlier proof results. Use an empty disk cache and a fresh output base to recheck them.
 
 ## Check it yourself
 

@@ -14,7 +14,7 @@
   <a href="#formal-verification"><img src="https://img.shields.io/badge/proofs-machine--checked-brightgreen" alt="proofs: machine-checked" /></a>
   <img src="https://img.shields.io/badge/unsafe-none-brightgreen" alt="unsafe: none" />
   <img src="https://img.shields.io/badge/axioms-none-brightgreen" alt="axioms: none" />
-  <a href="#tests"><img src="https://img.shields.io/badge/tested%20against%20BTreeMap-278%2C629%20calls-blue" alt="tested against BTreeMap: 278,629 calls" /></a>
+  <a href="#tests"><img src="https://img.shields.io/badge/BTreeMap-278%2C629%20replay%20cases-blue" alt="BTreeMap oracle, 278,629 replay cases" /></a>
   <a href="#security"><img src="https://img.shields.io/badge/status-research%2C%20unaudited-orange" alt="status: research, unaudited" /></a>
 </p>
 
@@ -81,8 +81,8 @@ assert!(between.next_back() == Some((&169, &13)));
 |:--|:--|
 | Each method does what its contract says, never panics and always ends | **Proved**, for every map and key |
 | The nodes make a red-black tree after every method | **Proved** |
-| A search among `n` pairs looks at no more than 2 log₂(n + 1) keys | **Proved** |
-| It behaves as Rust's `BTreeMap` does, on 278,629 calls | **Tested** |
+| For `n` pairs, `comparisons` returns at most 2 log₂(n + 1) | **Proved** |
+| 278,629 replay cases using `BTreeMap` and the empty-range convention below | **Tested** |
 | It's slower than `BTreeMap` at nearly everything, and slower than the crate `rbtree` at removing | **Measured** |
 | How long a call takes, how much memory it uses, and what its timing gives away | **No claim** |
 
@@ -112,18 +112,15 @@ git -C rattle checkout 3237c1496
 # This repository, beside it
 git clone https://github.com/jiayaoqijia/rbtree-rattle.git
 cd rbtree-rattle
-```
 
-Then check every proof, and run the tests:
-
-```bash
 bazel build //...
 bazel run //example
 
 # Write the test cases with Rust's BTreeMap, and replay them with the proved program
 mkdir -p tests/vectors
 (cd tests/oracle && cargo run --release > ../vectors/rbtree.txt)
-bazel run //tests/vector_test -- $PWD/tests/vectors/rbtree.txt
+wc -l tests/vectors/rbtree.txt
+bazel run //tests/vector_test -- "$PWD/tests/vectors/rbtree.txt"
 ```
 
 The first build also checks the proofs of Rattle's standard library, which takes about half an hour on 8 cores. The
@@ -133,8 +130,10 @@ With Rust alone, you can write the test cases and run the Rust side of the bench
 
 ```bash
 git clone https://github.com/jiayaoqijia/rbtree-rattle.git
-(cd rbtree-rattle/tests/oracle && cargo run --release > rbtree.txt)
-(cd rbtree-rattle/bench/rust && cargo run --release --bin btree_map)
+cd rbtree-rattle
+mkdir -p tests/vectors
+(cd tests/oracle && cargo run --release > ../vectors/rbtree.txt)
+(cd bench/rust && cargo run --release --bin btree_map)
 ```
 
 ### In your own project
@@ -212,7 +211,7 @@ flowchart LR
 | `iter`, `keys`, `values`, `into_iter` | They give each pair once, in the order of the keys or from the end, also in turn. Their `len` is exact. |
 | `range` | It gives the pairs whose keys are between the two ends, in the same way. |
 | `len`, `is_empty`, `clear` | They say how many pairs there are, and take out all of them. |
-| `comparisons` | It says how many keys a search looks at, and that this is at most 2 log₂(n + 1). |
+| `comparisons` | Its return value is at most 2 log₂(n + 1). The tests check the counter against the tree. |
 
 After every method, the root is black, no red node has a red child, every way down passes the same number of black
 nodes, the keys are in order, and each node of the vector is in the tree exactly once.
@@ -246,9 +245,9 @@ Lines, without comments and blank ones:
 
 | Code | Contracts and specification | Proofs |
 |--:|--:|--:|
-| 777 | 698 | 7,555 |
+| 777 | 697 | 7,309 |
 
-That is about ten lines of proof for each line of code. They go in steps: what a repair does to the links of the
+That is about nine lines of proof for each line of code. They go in steps: what a repair does to the links of the
 nodes, what that means for a tree, that the tree keeps its colours and its order, and that its list changes as the
 contract says. A reader can skip them, since the build checks them. The contracts and the specification have to be read.
 
@@ -304,7 +303,7 @@ and gives no pairs if the start comes after the end, where `BTreeMap` panics.
   `into_keys` and `into_values`.
 - `Clone`, `Debug`, `PartialEq`, `FromIterator`, `Extend` and indexing with `map[key]`.
 - `range` with `a..b`, or over a borrowed form of the key.
-- A way to give memory back: the vector never gets smaller.
+- A method to shrink the vector’s capacity while keeping the map.
 
 `iter` and `range` allocate two small vectors, which `BTreeMap` doesn't. `into_iter` takes the pairs out of the tree
 one at a time.
@@ -349,11 +348,12 @@ help with the language and its proofs, so install them too.
 
 ## Tests
 
-The proved program replays 278,629 calls, most of them random, on trees of up to 400 pairs. After each it compares the
-answer and all pairs with those of `BTreeMap`. The runs add and remove keys upwards, downwards and from both ends too.
+The test program replays 278,629 operations on trees of up to 400 pairs. It checks the answer and the remaining
+pairs against a Rust oracle. The runs add and remove keys upwards, downwards and from both ends too.
 Each run is done twice, with numbers as keys and with strings that are looked up by `&str`. The program that writes
-the calls also makes them on the crate `rbtree` 0.2.0, where it has the same method, and stops if the two disagree. In
-11,644 of the calls the start of a range came after its end. `BTreeMap` panics there, and this map gives no pairs.
+the calls also makes them on the crate `rbtree` 0.2.0, where it has the same method, and stops if the two disagree. For
+11,644 invalid ranges, the oracle records an empty answer without calling `BTreeMap::range`. Those ranges start
+after their end or have two equal, excluded bounds. That leaves 266,985 other operations.
 
 Then 38,057 runs add up to seven keys and take them out again. For up to five keys, that is every order of adding with
 every order of removing. For six and seven, it is every order of removing after three orders of adding, and every
@@ -363,13 +363,13 @@ After every call, the program also walks through the nodes, and checks the colou
 nodes on each way down, and that the longest search is as long as the tree is high and within the proved limit.
 
 <details>
-<summary><b>Twenty-six planted bugs, and the build refused each of them</b></summary>
+<summary><b>Twenty-seven planted bugs, and the build refused each of them</b></summary>
 
 A contract can be proved and still say too little. As a check on that, these bugs were planted one at a time:
 
 - a double rotation leaves a red node on top
 - a recolouring forgets the red sibling
-- a removed black node isn't reported
+- a removed black leaf isn't reported
 - a rotation after a removal loses the colour of the top
 - a repair stops one level too early
 - a rotation drops a subtree
@@ -383,15 +383,16 @@ A contract can be proved and still say too little. As a check on that, these bug
 - a node with two children is replaced by the greatest key below it, not by the next one
 - the last node moves, and its parent keeps the old place
 - the last node moves, and the map keeps the old place of the root
+- `pop_first` takes the last pair
 - `pop_last` takes the first pair
 - `first_key_value` gives the last pair
 - `contains_key` says the opposite
 - `clear` leaves a root
-- an iterator's two walks end too early
+- an iterator fails to stop when its two walks meet
 - an iterator doesn't count down
 - a range leaves out a start that is included
 - a range lets in an end that is excluded
-- a range goes right where it has to go left
+- a range goes left where it has to go right
 - an iterator goes to the front to start from the back
 
 Some proofs name the steps of the code, so a build also refuses a change there that does no harm. Each bug was
@@ -497,8 +498,7 @@ Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says wh
   [`BTreeMap`](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/collections/btree_map),
   a B-tree, and its tests have a small
   [search tree](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/set) without colours.
-- Red-black trees have been verified in other systems for many years, for example in the libraries of Coq, Isabelle
-  and Why3. I know of no other one in Rattle, but I searched only GitHub.
+- Red-black trees have been verified in other systems for many years, including in Coq and Isabelle.
 
 ## License and credits
 
