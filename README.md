@@ -363,9 +363,9 @@ After every call, the program also walks through the nodes, and checks the colou
 nodes on each way down, and that the longest search is as long as the tree is high and within the proved limit.
 
 <details>
-<summary><b>Twenty-seven planted bugs, and the build refused each of them</b></summary>
+<summary><b>The build rejected 35 planted bugs</b></summary>
 
-A contract can be proved and still say too little. As a check on that, these bugs were planted one at a time:
+A contract can be proved and still say too little. As a check on that, the first 27 changes were checked one at a time.
 
 - a double rotation leaves a red node on top
 - a recolouring forgets the red sibling
@@ -395,8 +395,23 @@ A contract can be proved and still say too little. As a check on that, these bug
 - a range goes left where it has to go right
 - an iterator goes to the front to start from the back
 
+A second review planted eight more bugs, each in a fresh copy. Each left an open contract goal or a proof
+that failed on a particular value.
+
+- `get_mut` returns the root’s pair even when the key is absent
+- `last_key_value` returns the first pair
+- a successful search returns the root’s position
+- insertion of a duplicate reports the newly allocated position as the existing one
+- an included upper bound rejects an equal key
+- an excluded lower bound accepts an equal key
+- cutting an end reports no node after removing one
+- insertion starts the new node off black
+
+For example, the failed proof of `get_mut` shows how the lookup can return no position while the root at
+position zero still supplies a pair. The rerun of that mutation counts once.
+
 Some proofs name the steps of the code, so a build also refuses a change there that does no harm. Each bug was
-therefore read against its contract too, and breaks it. The first seven are in the repairs, whose own contracts
+therefore read against its contract too, and breaks it. The first seven in the original set are in the repairs, whose own contracts
 describe the same steps. So one more bug changed the code and its description in the same way: a removed black node
 wasn't reported. Then the proof that every way down has the same number of black nodes was refused.
 
